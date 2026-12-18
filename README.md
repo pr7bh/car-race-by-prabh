@@ -1,0 +1,27 @@
+# APEX GT — 3D Browser Car Racing
+
+A 3D browser car racing game built with **Three.js** and **Vite**.
+
+## Features
+- **3 Procedural 3D Circuits:** Suncoast GP, Alpine Hairpins, and Neon Harbor with reflective sky environment maps, dynamic shadows, chevron apex signs, tire stacks, fluttering flags, clouds/starfields, palms, mountains, and lit skyscrapers.
+- **3 GT Cars:** GT-R Viper, Apex 911, and Valkyrie V8 with clearcoat paint, steering/spinning wheels, flared arches, rear LED lightbar, multi-spoke rims with red calipers, suspension pitch & roll, and nitro exhaust flames.
+- **Driving Physics & AI:** Arcade-sim drifting (`Space`) that charges **Nitro** (`Shift` / `E` / `N`), launch boost on green, 3 AI opponents (Club / Pro / Ace), spark collisions, and persistent best-time records.
+- **Procedural Web Audio:** Warm GT engine synth with gearshift pops, pink-noise tire scrub, nitro rush, and race chimes.
+
+## Controls
+- `W A S D` / Arrow Keys — Drive & steer
+- `Space` — Drift
+- `Shift` / `E` / `N` — Nitro boost
+- `C` — Switch camera (Chase / Far / Hood)
+- `R` — Reset onto track
+- `M` — Mute / unmute audio
+- `P` / `Esc` — Pause
+
+## Run Locally
+```bash
+npm install
+npm run dev
+```
+
+## Live Demo
+Deployed at [car-race-by-prabh.vercel.app](https://car-race-by-prabh.vercel.app)
