@@ -128,6 +128,15 @@ export class HudController {
     this.minimap = new MinimapRenderer(document.getElementById('minimap-canvas'));
     this.bannerTimer = null;
     this.lastStandingsUpdate = 0;
+    this.minimapTick = 0;
+    this._prev = {};
+  }
+
+  _setText(key, el, val) {
+    if (this._prev[key] !== val) {
+      this._prev[key] = val;
+      el.textContent = val;
+    }
   }
 
   setTrack(track, totalLaps, totalRacers) {
@@ -162,19 +171,26 @@ export class HudController {
       ? Math.min(1, Math.abs(player.forwardSpeed) / 18)
       : Math.min(1, ((ratio * 6) % 1) * 0.72 + ratio * 0.28 + (player.boosting ? 0.12 : 0));
 
-    this.elPos.textContent = player.rank;
-    this.elLap.textContent = player.lap;
-    this.elTime.textContent = formatTime(raceTime);
-    this.elLapTime.textContent = formatTime(Math.max(0, raceTime - player.lapStartTime));
-    this.elBestLap.textContent = formatTime(player.bestLap);
+    this._setText('pos', this.elPos, String(player.rank));
+    this._setText('lap', this.elLap, String(player.lap));
+    this._setText('time', this.elTime, formatTime(raceTime));
+    this._setText('lapTime', this.elLapTime, formatTime(Math.max(0, raceTime - player.lapStartTime)));
+    this._setText('bestLap', this.elBestLap, formatTime(player.bestLap));
 
-    this.elSpeed.textContent = kmh;
-    this.elGear.textContent = gear;
-    this.elRpm.style.width = `${Math.round(rpm * 100)}%`;
+    this._setText('speed', this.elSpeed, String(kmh));
+    this._setText('gear', this.elGear, String(gear));
+    const rpmPct = Math.round(rpm * 100);
+    if (this._prev.rpm !== rpmPct) {
+      this._prev.rpm = rpmPct;
+      this.elRpm.style.width = `${rpmPct}%`;
+    }
 
     const nitroPct = Math.round(player.nitro);
-    this.elNitroFill.style.width = `${nitroPct}%`;
-    this.elNitroPct.textContent = `${nitroPct}%`;
+    if (this._prev.nitro !== nitroPct) {
+      this._prev.nitro = nitroPct;
+      this.elNitroFill.style.width = `${nitroPct}%`;
+      this.elNitroPct.textContent = `${nitroPct}%`;
+    }
 
     this.elSpeedLines.classList.toggle('active', player.boosting || kmh > maxKmh * 0.98);
     this.elWrongWay.classList.toggle('hidden', !player.wrongWay);
@@ -186,7 +202,10 @@ export class HudController {
       this.elDriftPill.classList.add('hidden');
     }
 
-    this.minimap.draw(racers, traffic);
+    this.minimapTick = (this.minimapTick + 1) & 1;
+    if (this.minimapTick === 0) {
+      this.minimap.draw(racers, traffic);
+    }
 
     // Update live mini standings every 200ms
     const now = performance.now();

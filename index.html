@@ -212,16 +212,20 @@
         </div>
       </div>
 
-      <!-- Touch Controls -->
+      <!-- Touch Controls (NITRO on LEFT above steering, DRIFT on RIGHT above pedals!) -->
       <div id="touch-controls" class="touch-controls">
         <div class="touch-left">
-          <button type="button" class="t-btn t-steer" id="t-left" aria-label="Steer Left">◀</button>
-          <button type="button" class="t-btn t-steer" id="t-right" aria-label="Steer Right">▶</button>
+          <div class="touch-row-top left">
+            <button type="button" class="t-btn t-sm t-nitro" id="t-nitro" aria-label="Nitro Boost">⚡ NITRO</button>
+          </div>
+          <div class="touch-row-bottom">
+            <button type="button" class="t-btn t-steer" id="t-left" aria-label="Steer Left">◀</button>
+            <button type="button" class="t-btn t-steer" id="t-right" aria-label="Steer Right">▶</button>
+          </div>
         </div>
         <div class="touch-right">
           <div class="touch-row-top">
             <button type="button" class="t-btn t-sm t-drift" id="t-drift" aria-label="Drift">DRIFT</button>
-            <button type="button" class="t-btn t-sm t-nitro" id="t-nitro" aria-label="Nitro Boost">NITRO</button>
           </div>
           <div class="touch-row-bottom">
             <button type="button" class="t-btn t-sm t-brk" id="t-brake" aria-label="Brake">BRK</button>

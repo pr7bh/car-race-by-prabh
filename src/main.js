@@ -1051,7 +1051,7 @@ class RacingGame {
           this.effects,
           (s, isHeavy, label) => this.onPlayerImpact(s, isHeavy, label),
           (label) => {
-            this.hud.showBanner(`NEAR MISS! ${label.toUpperCase()} +150`, 'boost', 900);
+            this.hud.showBanner(`NEAR MISS · ${label.toUpperCase()} +150`, 'boost', 700);
           }
         );
       }
