@@ -13,9 +13,31 @@ gltfLoader.setDRACOLoader(dracoLoader);
 const cache = {
   ferrari: null,
   ferrariPromise: null,
+  marshal: null,
+  marshalPromise: null,
   hdri: {},
   pbr: {},
 };
+
+export function preloadMarshal() {
+  if (cache.marshal) return Promise.resolve(cache.marshal);
+  if (cache.marshalPromise) return cache.marshalPromise;
+  cache.marshalPromise = new Promise((resolve) => {
+    gltfLoader.load(
+      '/models/marshal.glb',
+      (gltf) => {
+        cache.marshal = gltf;
+        resolve(gltf);
+      },
+      undefined,
+      (err) => {
+        console.warn('Marshal GLB load failed:', err);
+        resolve(null);
+      }
+    );
+  });
+  return cache.marshalPromise;
+}
 
 export function preloadFerrari() {
   if (cache.ferrari) return Promise.resolve(cache.ferrari);
