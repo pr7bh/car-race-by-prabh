@@ -342,23 +342,46 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
     root.add(glow);
   }
 
+  // Exact verified forward orientation per GLB (+Z = forward nose):
+  // - ferrari.glb: rear lights at +Z -> needs rotation.y = Math.PI
+  // - porsche911.glb: front bumper at +2.04 -> already +Z (rotation.y = 0)
+  // - valkyrie.glb (CarConcept): headlights at +2.18 -> already +Z (rotation.y = 0)
   const car = template.clone(true);
-  car.rotation.y = Math.PI;
-  car.updateMatrixWorld(true);
-  const rawBox = new THREE.Box3().setFromObject(car);
-  const rawSize = new THREE.Vector3();
-  rawBox.getSize(rawSize);
-  const targetLen = 4.72;
-  const maxHoriz = Math.max(rawSize.x, rawSize.z, 0.01);
-  car.scale.setScalar(targetLen / maxHoriz);
+  const inner = new THREE.Group();
+  inner.add(car);
+  inner.rotation.y = 0;
+  inner.updateMatrixWorld(true);
 
-  car.updateMatrixWorld(true);
-  const normBox = new THREE.Box3().setFromObject(car);
-  const center = new THREE.Vector3();
-  normBox.getCenter(center);
-  car.position.x -= center.x;
-  car.position.z -= center.z;
-  car.position.y -= normBox.min.y;
+  // Measure actual transformed vertex bounds first (ignoring huge rotated AABBs)
+  inner.updateMatrixWorld(true);
+  let minY = Infinity;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  const tmpV = new THREE.Vector3();
+  inner.traverse((child) => {
+    if (!child.isMesh || !child.geometry?.attributes?.position) return;
+    const pos = child.geometry.attributes.position;
+    const stride = Math.max(1, Math.floor(pos.count / 240));
+    for (let i = 0; i < pos.count; i += stride) {
+      tmpV.fromBufferAttribute(pos, i).applyMatrix4(child.matrixWorld);
+      if (tmpV.y < minY) minY = tmpV.y;
+      if (tmpV.x < minX) minX = tmpV.x;
+      if (tmpV.x > maxX) maxX = tmpV.x;
+      if (tmpV.z < minZ) minZ = tmpV.z;
+      if (tmpV.z > maxZ) maxZ = tmpV.z;
+    }
+  });
+  if (!Number.isFinite(minY)) {
+    const nb = new THREE.Box3().setFromObject(inner);
+    minY = nb.min.y;
+    minX = nb.min.x; maxX = nb.max.x;
+    minZ = nb.min.z; maxZ = nb.max.z;
+  }
+  const realLen = Math.max(maxX - minX, maxZ - minZ, 0.01);
+  const sc = 4.68 / realLen;
+  inner.scale.setScalar(sc);
+  inner.position.x -= ((minX + maxX) * 0.5) * sc;
+  inner.position.z -= ((minZ + maxZ) * 0.5) * sc;
+  inner.position.y -= minY * sc;
 
   const paintMat = new THREE.MeshPhysicalMaterial({
     color: colorHex,
@@ -403,7 +426,7 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
     }
   });
 
-  body.add(car);
+  body.add(inner);
 
   // Subtle rear brake bar overlay for Porsche so braking flares clearly!
   if (carId === 'apex911') {
