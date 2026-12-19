@@ -18,6 +18,39 @@
   <body>
     <canvas id="game-canvas"></canvas>
 
+    <!-- FULLSCREEN MOTORSPORT LOADING SCREEN -->
+    <div id="loading-screen" class="loading-screen" role="status" aria-live="polite">
+      <div class="loading-bg-stripes" aria-hidden="true"></div>
+      <div class="loading-card">
+        <div class="loading-emblem">
+          <div class="loading-ring"></div>
+          <div class="loading-brand">APEX<span>GT</span></div>
+        </div>
+        <div class="loading-sub">PREPARING CIRCUIT &amp; SUPERCAR GARAGE</div>
+
+        <div class="loading-bar-wrap">
+          <div class="loading-meta">
+            <span id="loading-status">INITIALIZING ENGINE...</span>
+            <strong id="loading-pct">0%</strong>
+          </div>
+          <div class="loading-track">
+            <div id="loading-fill" class="loading-fill"></div>
+          </div>
+          <div class="loading-steps">
+            <span id="loading-detail">Starting asset streamer</span>
+          </div>
+        </div>
+
+        <div class="loading-tip" id="loading-tip">TIP: Hold Space while turning to charge Mini / Super / Ultra Turbo</div>
+      </div>
+    </div>
+
+    <!-- Subtle Track-Switch Loading Chip -->
+    <div id="track-loading-chip" class="track-loading-chip hidden">
+      <span class="chip-spinner"></span>
+      <span id="track-loading-text">LOADING CIRCUIT...</span>
+    </div>
+
     <!-- Speed lines overlay when boosting -->
     <div id="speed-lines" aria-hidden="true"></div>
 

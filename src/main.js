@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getCarTemplate, loadHDRI, preloadAllCars } from './assets.js';
+import { getCarTemplate, loadHDRI, preloadAllGameAssets } from './assets.js';
 import { SoundEngine } from './audio.js';
 import { AI_COLORS, CAR_SPECS, createCarMesh } from './cars.js';
 import { formatTime, HudController, ordinal } from './hud.js';
@@ -110,16 +110,68 @@ class RacingGame {
 
     this.buildMenuUI();
     this.bindEvents();
-    this.loadTrackAndCars(true);
+    this.bootWithLoadingScreen();
+  }
 
-    // Stream in all 3 distinct real supercar GLBs & upgrade each racer as soon as its exact model arrives
-    preloadAllCars(() => {
+  async bootWithLoadingScreen() {
+    const screen = document.getElementById('loading-screen');
+    const fill = document.getElementById('loading-fill');
+    const pctEl = document.getElementById('loading-pct');
+    const statusEl = document.getElementById('loading-status');
+    const detailEl = document.getElementById('loading-detail');
+    const tipEl = document.getElementById('loading-tip');
+
+    const tips = [
+      'TIP: Hold Space while turning to charge Mini / Super / Ultra Turbo',
+      'TIP: Hold Throttle on green light for a Launch Boost!',
+      'TIP: Weave closely past traffic above 135 km/h for Near-Miss +150',
+      'TIP: Try Rainy Tokyo Highway for wet expressway drifting',
+      'TIP: Finish 1st to unlock confetti, fireworks & the victory replay',
+    ];
+    let tipIdx = 0;
+    const tipTimer = setInterval(() => {
+      tipIdx = (tipIdx + 1) % tips.length;
+      if (tipEl) tipEl.textContent = tips[tipIdx];
+    }, 2200);
+
+    const setProgress = (pct, label, detail) => {
+      if (fill) fill.style.width = `${pct}%`;
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (statusEl && label) statusEl.textContent = label;
+      if (detailEl && detail) detailEl.textContent = detail;
+    };
+
+    try {
+      const initTrackId = TRACK_DEFS[this.selectedTrackIdx].id;
+      await preloadAllGameAssets(initTrackId, ({ pct, label, detail }) => {
+        setProgress(pct, label, detail);
+      });
+
+      this.loadTrackAndCars(true);
       this.upgradeRacersToGLB();
-    });
 
-    this.lastFrame = performance.now();
-    this.loop = this.loop.bind(this);
-    requestAnimationFrame(this.loop);
+      // Pre-compile WebGL shaders before revealing the scene so first drive never stutters!
+      setProgress(97, 'WARMING UP GPU SHADERS...', 'Preparing smooth 60 FPS pipeline');
+      await new Promise((r) => setTimeout(r, 30));
+      try {
+        this.renderer.compile(this.scene, this.camera);
+        this.renderScene();
+      } catch {}
+
+      setProgress(100, 'READY TO RACE!', 'All assets loaded');
+    } catch (err) {
+      console.warn('Boot warning (continuing gracefully):', err);
+      this.loadTrackAndCars(true);
+      setProgress(100, 'READY TO RACE!', 'Launching circuit');
+    } finally {
+      clearInterval(tipTimer);
+      this.lastFrame = performance.now();
+      this.loop = this.loop.bind(this);
+      requestAnimationFrame(this.loop);
+      setTimeout(() => {
+        if (screen) screen.classList.add('done');
+      }, 260);
+    }
   }
 
   upgradeRacersToGLB() {
@@ -225,7 +277,17 @@ class RacingGame {
         this.selectedTrackIdx = Number(btn.dataset.idx);
         trackSel.querySelectorAll('.sel-card').forEach((b, i) => b.classList.toggle('active', i === this.selectedTrackIdx));
         this.updateMenuBestTime();
-        this.loadTrackAndCars(true);
+        const chip = document.getElementById('track-loading-chip');
+        const chipText = document.getElementById('track-loading-text');
+        if (chip && chipText) {
+          chipText.textContent = `LOADING ${TRACK_DEFS[this.selectedTrackIdx].name.toUpperCase()}...`;
+          chip.classList.remove('hidden');
+        }
+        requestAnimationFrame(() => {
+          this.loadTrackAndCars(true);
+          try { this.renderer.compile(this.scene, this.camera); } catch {}
+          setTimeout(() => chip && chip.classList.add('hidden'), 260);
+        });
       });
     });
 
