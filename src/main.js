@@ -215,16 +215,58 @@ class RacingGame {
     });
     document.getElementById('btn-menu').addEventListener('click', () => this.returnToMenu());
 
-    // Touch bindings
+    // Bulletproof mobile anti-zoom & pull-to-refresh guards (iOS Safari + Android Chrome)
+    let lastTapTime = 0;
+    const blockGesture = (e) => e.preventDefault();
+    document.addEventListener('gesturestart', blockGesture, { passive: false });
+    document.addEventListener('gesturechange', blockGesture, { passive: false });
+    document.addEventListener('gestureend', blockGesture, { passive: false });
+    document.addEventListener('dblclick', (e) => {
+      if (this.state === 'racing' || this.state === 'countdown' || e.target.closest('.t-btn')) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+    document.addEventListener('touchend', (e) => {
+      const now = performance.now();
+      const insideOverlay = e.target.closest('.overlay');
+      if (!insideOverlay && (now - lastTapTime) < 320) {
+        e.preventDefault();
+      }
+      lastTapTime = now;
+    }, { passive: false });
+    ['touchstart', 'touchmove'].forEach((evt) => {
+      this.canvas.addEventListener(evt, (e) => e.preventDefault(), { passive: false });
+      this.hudEl.addEventListener(evt, (e) => {
+        if (!e.target.closest('button')) e.preventDefault();
+      }, { passive: false });
+    });
+
+    // Multi-touch pointerId-safe controls (3+ simultaneous buttons never drop!)
     const bindTouch = (id, field) => {
       const el = document.getElementById(id);
       if (!el) return;
-      const on = (e) => { e.preventDefault(); this.audio.unlock(); this.touch[field] = true; };
-      const off = (e) => { e.preventDefault(); this.touch[field] = false; };
-      el.addEventListener('pointerdown', on);
-      el.addEventListener('pointerup', off);
-      el.addEventListener('pointerleave', off);
-      el.addEventListener('pointercancel', off);
+      const activeIds = new Set();
+      const sync = () => {
+        const down = activeIds.size > 0;
+        this.touch[field] = down;
+        el.classList.toggle('pressed', down);
+      };
+      el.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.audio.unlock();
+        activeIds.add(e.pointerId);
+        try { el.setPointerCapture(e.pointerId); } catch {}
+        sync();
+      });
+      const release = (e) => {
+        e.preventDefault();
+        activeIds.delete(e.pointerId);
+        sync();
+      };
+      el.addEventListener('pointerup', release);
+      el.addEventListener('pointercancel', release);
+      el.addEventListener('lostpointercapture', release);
+      el.addEventListener('contextmenu', (e) => e.preventDefault());
     };
     bindTouch('t-left', 'left');
     bindTouch('t-right', 'right');
@@ -270,6 +312,7 @@ class RacingGame {
     this.scene.add(this.track.group);
     this.scene.fog = new THREE.FogExp2(def.fogColor, def.fogDensity);
     this.scene.background = new THREE.Color(def.skyHorizon);
+    this.renderer.toneMappingExposure = def.theme === 'night' ? 1.24 : def.theme === 'alpine' ? 1.06 : 1.08;
 
     // Real sky-matched reflective environment map for glossy car paint, glass & water
     if (this.envTarget) {
@@ -295,7 +338,11 @@ class RacingGame {
 
     this.racers = lineup.map((item) => {
       const slot = this.track.getStartSlot(item.slotIdx);
-      const mesh = createCarMesh(item.color, item.stripe, { addHeadlightBeam: addBeam, underglow });
+      const mesh = createCarMesh(item.color, item.stripe, {
+        addHeadlightBeam: addBeam,
+        underglow,
+        isPlayer: item.isPlayer,
+      });
       mesh.root.position.copy(slot.position);
       mesh.root.rotation.y = slot.yaw;
       this.scene.add(mesh.root);
@@ -564,6 +611,9 @@ class RacingGame {
 
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy + curbVib, this.camPos.z);
     this.camera.lookAt(this.camLook);
+    // Subtle cinematic cornering bank/roll for speed & drift feel
+    const targetBank = THREE.MathUtils.clamp(-this.player.lateralSpeed * 0.0022, -0.055, 0.055);
+    this.camera.rotation.z += targetBank;
     this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 6));
     this.camera.updateProjectionMatrix();
   }
@@ -588,6 +638,20 @@ class RacingGame {
       this.track.flags.forEach((f, idx) => {
         f.rotation.y = Math.sin(t + idx * 1.1) * 0.16;
       });
+    }
+    // Animated shimmering ocean / harbor water ripples
+    if (this.track && this.track.waterBump) {
+      this.track.waterBump.offset.x = (now * 0.000045) % 1;
+      this.track.waterBump.offset.y = (now * 0.000028) % 1;
+    }
+    // Slowly drifting atmospheric clouds
+    if (this.track && this.track.clouds) {
+      this.track.clouds.rotation.y = now * 0.000018;
+    }
+    // Blinking aviation beacons on tall Neon Harbor skyscrapers
+    if (this.track && this.track.beacons && this.track.beacons.length) {
+      const blink = Math.sin(now * 0.005) > 0.25 ? 0xff2828 : 0x3b0808;
+      this.track.beacons.forEach((m) => m.color.setHex(blink));
     }
   }
 

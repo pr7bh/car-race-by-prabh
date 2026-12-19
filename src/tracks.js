@@ -1,14 +1,16 @@
 import * as THREE from 'three';
 import {
-  createAsphaltTexture,
-  createBarrierTexture,
+  createAsphaltPBR,
+  createBarrierPBR,
   createBillboardTexture,
   createBuildingWindowTexture,
   createCheckerTexture,
   createChevronTexture,
   createCurbTexture,
-  createGroundTexture,
+  createDistanceBoardTexture,
+  createGroundPBR,
   createSkyDome,
+  createWaterBumpTexture,
 } from './textures.js';
 
 export const TRACK_DEFS = [
@@ -362,24 +364,33 @@ export function buildTrack(def) {
   }
   terrainGeo.computeVertexNormals();
 
-  const groundTex = createGroundTexture(def.groundBase, def.groundAlt, def.groundGrid);
+  const groundPBR = createGroundPBR(def.groundBase, def.groundAlt, def.groundGrid);
   const terrainMat = new THREE.MeshStandardMaterial({
-    map: groundTex,
-    roughness: def.theme === 'night' ? 0.8 : 0.96,
-    metalness: def.theme === 'night' ? 0.2 : 0.02,
+    map: groundPBR.map,
+    bumpMap: groundPBR.bumpMap,
+    bumpScale: def.theme === 'night' ? 0.15 : 0.45,
+    roughness: def.theme === 'night' ? 0.72 : 0.96,
+    metalness: def.theme === 'night' ? 0.22 : 0.02,
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
 
-  // Ocean / Harbor Water
+  // Animated shimmering Ocean / Harbor Water
+  let waterBump = null;
   if (def.waterY !== null && def.waterY !== undefined) {
+    waterBump = createWaterBumpTexture();
     const water = new THREE.Mesh(
-      new THREE.PlaneGeometry(1800, 1800),
-      new THREE.MeshStandardMaterial({
+      new THREE.PlaneGeometry(2000, 2000),
+      new THREE.MeshPhysicalMaterial({
         color: def.waterColor,
-        roughness: 0.22,
-        metalness: 0.6,
+        bumpMap: waterBump,
+        bumpScale: 0.35,
+        roughness: 0.14,
+        metalness: 0.65,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 1.5,
         transparent: true,
         opacity: 0.92,
       })
@@ -389,13 +400,17 @@ export function buildTrack(def) {
     group.add(water);
   }
 
-  // Asphalt Road Ribbon
-  const asphaltTex = createAsphaltTexture(def.theme);
+  // Ultra-HD PBR Asphalt Road Ribbon (diffuse + micro-aggregate bump + worn rubber roughness!)
+  const asphaltPBR = createAsphaltPBR(def.theme);
   const roadGeo = makeRibbonGeometry(samples, -roadHalf, roadHalf, 0.04, 1, 0.048);
   const roadMat = new THREE.MeshStandardMaterial({
-    map: asphaltTex,
-    roughness: def.theme === 'night' ? 0.56 : 0.82,
-    metalness: def.theme === 'night' ? 0.16 : 0.04,
+    map: asphaltPBR.map,
+    bumpMap: asphaltPBR.bumpMap,
+    bumpScale: 0.14,
+    roughnessMap: asphaltPBR.roughnessMap,
+    roughness: def.theme === 'night' ? 0.62 : 0.92,
+    metalness: def.theme === 'night' ? 0.22 : 0.06,
+    envMapIntensity: def.theme === 'night' ? 1.35 : 0.75,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
@@ -425,12 +440,14 @@ export function buildTrack(def) {
   curbR.receiveShadow = true;
   group.add(curbL, curbR);
 
-  // Guardrail Barriers (striped textured racing walls)
-  const barrierTex = createBarrierTexture(def.theme);
+  // Corrugated galvanized Armco Guardrail Barriers (diffuse + bump!)
+  const barrierPBR = createBarrierPBR(def.theme);
   const barrierMat = new THREE.MeshStandardMaterial({
-    map: barrierTex,
-    roughness: 0.45,
-    metalness: 0.35,
+    map: barrierPBR.map,
+    bumpMap: barrierPBR.bumpMap,
+    bumpScale: 0.22,
+    roughness: 0.36,
+    metalness: 0.55,
   });
   const wallL = new THREE.Mesh(makeWallGeometry(samples, -barrierOffset, 1.4, 0.58), barrierMat);
   const wallR = new THREE.Mesh(makeWallGeometry(samples, barrierOffset, 1.4, 0.58), barrierMat);
@@ -701,6 +718,65 @@ export function buildTrack(def) {
     group.add(fg);
   }
 
+  // Trackside Race Control Tower near Start/Finish straight
+  {
+    const tcSample = samples[2];
+    const tcPos = tcSample.point.clone().addScaledVector(tcSample.right, -(barrierOffset + 15));
+    if (isClearOfTrack(tcPos.x, tcPos.z, 8)) {
+      const tower = new THREE.Group();
+      tower.position.copy(tcPos);
+      tower.position.y -= 0.5;
+      tower.rotation.y = Math.atan2(tcSample.tangent.x, tcSample.tangent.z);
+      const concrete = new THREE.MeshStandardMaterial({ color: def.theme === 'night' ? 0x1a2234 : 0xe4e9ef, roughness: 0.58 });
+      const darkGlass = new THREE.MeshPhysicalMaterial({ color: 0x0b1628, metalness: 0.9, roughness: 0.08, clearcoat: 1.0 });
+      const core = new THREE.Mesh(new THREE.BoxGeometry(8, 18, 11), concrete);
+      core.position.y = 9;
+      core.castShadow = true;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(11.5, 4.2, 13.5), darkGlass);
+      deck.position.set(1.2, 17, 0);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.9, 14.2), concrete);
+      cap.position.set(1.2, 19.6, 0);
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(12.4, 0.38, 14.4),
+        new THREE.MeshBasicMaterial({ color: def.accent })
+      );
+      strip.position.set(1.2, 14.9, 0);
+      tower.add(core, deck, cap, strip);
+      group.add(tower);
+    }
+  }
+
+  // Braking-zone distance marker boards (150 / 100 / 50) before sharp corners
+  const distTex = {
+    150: createDistanceBoardTexture('150'),
+    100: createDistanceBoardTexture('100'),
+    50: createDistanceBoardTexture('50'),
+  };
+  for (let i = 20; i < SAMPLE_COUNT - 20; i += 24) {
+    const s = samples[i];
+    const prev = samples[(i - 8 + SAMPLE_COUNT) % SAMPLE_COUNT];
+    if (s.curvature > 0.32 && prev.curvature < 0.2) {
+      const crossY = prev.tangent.x * s.tangent.z - prev.tangent.z * s.tangent.x;
+      const side = crossY > 0 ? 1 : -1;
+      [150, 100, 50].forEach((m, idx) => {
+        const bi = (i - (18 - idx * 6) + SAMPLE_COUNT) % SAMPLE_COUNT;
+        const bs = samples[bi];
+        const bPos = bs.point.clone().addScaledVector(bs.right, side * (barrierOffset + 1.2));
+        const b = new THREE.Mesh(
+          new THREE.BoxGeometry(1.1, 1.35, 0.14),
+          new THREE.MeshBasicMaterial({ map: distTex[m] })
+        );
+        b.position.copy(bPos);
+        b.position.y += 2.2;
+        b.rotation.y = Math.atan2(-bs.tangent.x, -bs.tangent.z);
+        group.add(b);
+      });
+    }
+  }
+
+  // Blinking aviation beacons on Neon Harbor skyscrapers
+  const beacons = [];
+
   // Distant scenic mountain ring on Alpine Hairpins
   if (def.theme === 'alpine') {
     const rockMat = new THREE.MeshStandardMaterial({ color: 0x5c6875, roughness: 0.96, flatShading: true });
@@ -783,6 +859,19 @@ export function buildTrack(def) {
         stripe.position.set(px, py + h - 3.2, pz);
         stripe.rotation.y = bldg.rotation.y;
         group.add(stripe);
+
+        if (h > 58) {
+          const ant = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.12, 0.22, 12, 5),
+            new THREE.MeshStandardMaterial({ color: 0x3b455a, metalness: 0.7 })
+          );
+          ant.position.set(px, py + h + 4.5, pz);
+          const bMat = new THREE.MeshBasicMaterial({ color: 0xff2828 });
+          const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.65, 8, 8), bMat);
+          beacon.position.set(px, py + h + 10.6, pz);
+          beacons.push(bMat);
+          group.add(ant, beacon);
+        }
       }
     } else if (def.theme === 'alpine' && rand() > 0.65) {
       // Alpine rock boulder
@@ -947,6 +1036,9 @@ export function buildTrack(def) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         mats.forEach((m) => {
           if (m.map) m.map.dispose();
+          if (m.bumpMap) m.bumpMap.dispose();
+          if (m.roughnessMap) m.roughnessMap.dispose();
+          if (m.emissiveMap) m.emissiveMap.dispose();
           m.dispose();
         });
       }
@@ -963,6 +1055,9 @@ export function buildTrack(def) {
     gantryLights,
     sun,
     flags,
+    waterBump,
+    clouds: sky.userData.clouds || null,
+    beacons,
     query,
     getStartSlot,
     dispose,
