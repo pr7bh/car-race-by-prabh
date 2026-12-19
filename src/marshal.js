@@ -1,11 +1,10 @@
 import * as THREE from 'three';
-import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { preloadMarshal } from './assets.js';
 import { createCheckerTexture } from './textures.js';
 
-// Real rigged, lighter-skin female Race Starter Flag Marshal (Babylon HVGirl GLB, Mixamo skeleton)
-// Uses her natural 'Idle' clip as base (NO dancing!) and smoothly drives her arm bones
-// to raise/drop the checkered flag on start, wave during finish, and cheer on 1st-place win!
+// Photorealistic Race Starter Flag Marshal displaying the optimized GLB model
+// ("Blonde Woman In Jeans" by Grauwolf, CC-BY-4.0, simplified 610K -> 32K verts, 31MB -> 2.8MB)
+// Stands on the elevated Start/Finish platform beside an animated rippling checkered cloth flag.
 export function createRaceMarshal(accentHex = 0xff3b30) {
   const root = new THREE.Group();
   const metalMat = new THREE.MeshStandardMaterial({ color: 0xd0d7e2, metalness: 0.9, roughness: 0.22 });
@@ -37,12 +36,12 @@ export function createRaceMarshal(accentHex = 0xff3b30) {
   sideRail.position.set(-1.42, 1.92, 0);
   root.add(backRail, sideRail);
 
-  // Subtle warm trackside rim spotlight illuminating her naturally
-  const rimLight = new THREE.PointLight(0xfff4e6, 12, 18, 1.4);
-  rimLight.position.set(0.6, 5.2, 2.2);
-  root.add(rimLight);
+  // Subtle warm studio rim spotlight illuminating the character clearly on day & night circuits
+  const keyLight = new THREE.PointLight(0xfff4e6, 16, 20, 1.3);
+  keyLight.position.set(0.8, 5.2, 2.6);
+  root.add(keyLight);
 
-  // Live rippling checkered cloth flag
+  // Animated rippling checkered cloth flag (mounted right beside her)
   const checkerTex = createCheckerTexture();
   checkerTex.wrapS = THREE.RepeatWrapping;
   checkerTex.wrapT = THREE.RepeatWrapping;
@@ -58,7 +57,7 @@ export function createRaceMarshal(accentHex = 0xff3b30) {
   }
 
   const flagGroup = new THREE.Group();
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.036, 2.85, 8), metalMat);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.036, 2.95, 8), metalMat);
   pole.position.y = 1.25;
   flagGroup.add(pole);
 
@@ -71,42 +70,37 @@ export function createRaceMarshal(accentHex = 0xff3b30) {
       metalness: 0.05,
     })
   );
-  flagMesh.position.set(0.02, 1.96, 0);
+  flagMesh.position.set(0.02, 2.02, 0);
   flagMesh.castShadow = true;
   flagGroup.add(flagMesh);
-  flagGroup.position.set(0.5, 1.4, 0.2);
+  flagGroup.position.set(0.68, 2.15, 0.25);
   root.add(flagGroup);
 
-  let mixer = null;
   let charObj = null;
   let charBaseY = 0.85;
-  let bones = { rightArm: null, rightForeArm: null, rightHand: null, leftArm: null, leftForeArm: null, head: null };
-  let ready = false;
   let animTime = 0;
   let prevFlagSpeed = 8;
-
-  // Smoothed additive bone pose states
-  const pose = { rArmX: 0, rArmZ: 0, rForeX: 0, lArmX: 0, lArmZ: 0, lForeX: 0, hopY: 0 };
-  const tmpEuler = new THREE.Euler();
-  const tmpQuat = new THREE.Quaternion();
-  const handWorldPos = new THREE.Vector3();
-  const localHandPos = new THREE.Vector3();
+  let hopY = 0;
 
   preloadMarshal().then((gltf) => {
     if (!gltf) return;
-    charObj = SkeletonUtils.clone(gltf.scene);
+    charObj = gltf.scene.clone(true);
 
-    // Normalize height cleanly to 2.95 world units tall
+    // Measure exact world bounding box & normalize height cleanly to 2.95 units tall
     charObj.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(charObj);
     const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
     box.getSize(size);
     const scale = 2.95 / Math.max(0.01, size.y);
     charObj.scale.setScalar(scale);
 
-    // Ground her sneakers right onto the platform top (y = 0.85)
+    // Center horizontally and rest feet flush on top of the podium (y = 0.85)
     charObj.updateMatrixWorld(true);
     const box2 = new THREE.Box3().setFromObject(charObj);
+    box2.getCenter(center);
+    charObj.position.x -= center.x;
+    charObj.position.z -= center.z;
     charBaseY = charObj.position.y + (0.85 - box2.min.y);
     charObj.position.y = charBaseY;
 
@@ -115,132 +109,65 @@ export function createRaceMarshal(accentHex = 0xff3b30) {
         child.castShadow = true;
         child.receiveShadow = true;
         if (child.material) {
-          child.material.envMapIntensity = 1.15;
-          child.material.roughness = Math.min(0.85, Math.max(0.32, child.material.roughness ?? 0.55));
+          child.material.envMapIntensity = 0.9;
+          child.material.roughness = Math.min(0.88, Math.max(0.35, child.material.roughness ?? 0.65));
         }
-      }
-      if (child.isBone) {
-        if (child.name === 'mixamorig:RightArm') bones.rightArm = child;
-        else if (child.name === 'mixamorig:RightForeArm') bones.rightForeArm = child;
-        else if (child.name === 'mixamorig:RightHand') bones.rightHand = child;
-        else if (child.name === 'mixamorig:LeftArm') bones.leftArm = child;
-        else if (child.name === 'mixamorig:LeftForeArm') bones.leftForeArm = child;
-        else if (child.name === 'mixamorig:Head') bones.head = child;
       }
     });
 
     root.add(charObj);
-
-    // Strictly use natural 'Idle' clip (NO Samba dancing!)
-    if (gltf.animations && gltf.animations.length) {
-      mixer = new THREE.AnimationMixer(charObj);
-      const idleClip = gltf.animations.find((a) => a.name.toLowerCase().includes('idle')) || gltf.animations[0];
-      const action = mixer.clipAction(idleClip);
-      action.setLoop(THREE.LoopRepeat, Infinity);
-      action.play();
-    }
-
-    ready = true;
   });
-
-  function applyDelta(bone, rx, ry, rz) {
-    if (!bone) return;
-    tmpEuler.set(rx, ry, rz, 'XYZ');
-    tmpQuat.setFromEuler(tmpEuler);
-    bone.quaternion.multiply(tmpQuat);
-  }
 
   function update(dt, state = 'menu', countdownTimer = 0, isWin = false) {
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
     animTime += safeDt;
     const t = animTime;
 
-    if (mixer) {
-      mixer.update(safeDt);
-    }
-
-    // Target cheering / flag-waving poses layered cleanly atop natural Idle posture
-    let tRArmX = -0.35, tRArmZ = 0.08, tRForeX = -0.45;
-    let tLArmX = 0.0, tLArmZ = 0.0, tLForeX = 0.0;
     let tHopY = 0;
-    let flagSpeed = 8.0, flagAmp = 0.14;
-    let flagRotX = 0.12, flagRotZ = -0.15;
+    let flagSpeed = 8.0;
+    let flagAmp = 0.14;
+    let flagRotX = 0.08;
+    let flagRotZ = -0.18;
 
     if (state === 'countdown') {
       if (countdownTimer > 0.35) {
-        // Anticipation: raise checkered flag high overhead!
-        tRArmX = -1.65;
-        tRArmZ = -0.22 + Math.sin(t * 6.5) * 0.16;
-        tRForeX = -0.28;
-        tLArmX = -0.55;
-        tLForeX = -0.45;
-        flagRotX = -0.18 + Math.sin(t * 6.5) * 0.12;
-        flagRotZ = -0.28 + Math.cos(t * 6.5) * 0.24;
+        // High fluttering checkered flag building anticipation for launch
+        flagRotX = -0.18 + Math.sin(t * 7.0) * 0.14;
+        flagRotZ = -0.22 + Math.cos(t * 6.5) * 0.28;
         flagSpeed = 12;
         flagAmp = 0.24;
       } else {
-        // Dramatic GO! downward flag slash
-        tRArmX = -0.25;
-        tRArmZ = 0.28;
-        tRForeX = -0.2;
-        tLArmX = -0.25;
-        flagRotX = 0.92;
-        flagRotZ = -0.58;
+        // Crisp downward GO! flag slash
+        flagRotX = 0.95;
+        flagRotZ = -0.62;
         flagSpeed = 18;
         flagAmp = 0.34;
       }
     } else if (state === 'racing') {
-      // Alert marshal gently waving cars through Start/Finish
-      tRArmX = -1.05 + Math.sin(t * 4.5) * 0.14;
-      tRArmZ = -0.15 + Math.cos(t * 4.2) * 0.18;
-      tRForeX = -0.35;
-      flagRotX = 0.16 + Math.sin(t * 4.5) * 0.12;
+      flagRotX = 0.14 + Math.sin(t * 4.4) * 0.12;
       flagRotZ = -0.18 + Math.cos(t * 4.2) * 0.22;
       flagSpeed = 10;
       flagAmp = 0.18;
     } else if (state === 'finished') {
-      // Genuine ecstatic CHEERING (raised flag wave + left fist pump + cheerful hop — zero dancing!)
-      const wave = Math.sin(t * 9.5);
-      tRArmX = -1.72 + wave * 0.18;
-      tRArmZ = -0.25 + Math.cos(t * 9.5) * 0.38;
-      tRForeX = -0.25;
-      tLArmX = isWin ? -1.62 + Math.sin(t * 8.2) * 0.28 : -0.85;
-      tLArmZ = isWin ? 0.28 : 0.15;
-      tLForeX = isWin ? -0.55 + Math.cos(t * 8.2) * 0.3 : -0.35;
-      tHopY = isWin ? Math.abs(Math.sin(t * 6.0)) * 0.24 : 0;
-      flagRotX = -0.12 + wave * 0.26;
-      flagRotZ = -0.18 + Math.cos(t * 9.5) * 0.44;
+      // Energetic checkered flag wave + celebratory bounce on 1st-place win!
+      const wave = Math.sin(t * 10.0);
+      flagRotX = -0.10 + wave * 0.26;
+      flagRotZ = -0.18 + Math.cos(t * 10.0) * 0.45;
+      tHopY = isWin ? Math.abs(Math.sin(t * 6.2)) * 0.16 : 0;
       flagSpeed = 16;
       flagAmp = 0.30;
     }
 
     const damp = (rate) => 1 - Math.exp(-rate * safeDt);
-    pose.rArmX = THREE.MathUtils.lerp(pose.rArmX, tRArmX, damp(11));
-    pose.rArmZ = THREE.MathUtils.lerp(pose.rArmZ, tRArmZ, damp(11));
-    pose.rForeX = THREE.MathUtils.lerp(pose.rForeX, tRForeX, damp(11));
-    pose.lArmX = THREE.MathUtils.lerp(pose.lArmX, tLArmX, damp(10));
-    pose.lArmZ = THREE.MathUtils.lerp(pose.lArmZ, tLArmZ, damp(10));
-    pose.lForeX = THREE.MathUtils.lerp(pose.lForeX, tLForeX, damp(10));
-    pose.hopY = THREE.MathUtils.lerp(pose.hopY, tHopY, damp(16));
+    hopY = THREE.MathUtils.lerp(hopY, tHopY, damp(14));
 
-    if (ready && charObj) {
-      charObj.position.y = charBaseY + pose.hopY;
-      applyDelta(bones.rightArm, pose.rArmX, 0, pose.rArmZ);
-      applyDelta(bones.rightForeArm, pose.rForeX, 0, 0);
-      applyDelta(bones.leftArm, pose.lArmX, 0, pose.lArmZ);
-      applyDelta(bones.leftForeArm, pose.lForeX, 0, 0);
-      applyDelta(bones.head, 0, Math.sin(t * 1.4) * 0.14, 0);
-
-      // Keep checkered flag anchored cleanly to her real right hand bone
-      if (bones.rightHand) {
-        root.updateMatrixWorld(true);
-        bones.rightHand.getWorldPosition(handWorldPos);
-        localHandPos.copy(handWorldPos);
-        root.worldToLocal(localHandPos);
-        flagGroup.position.lerp(localHandPos, damp(24));
-      }
+    if (charObj) {
+      // Gentle natural breathing sway & celebratory hop (no awkward dancing!)
+      charObj.position.y = charBaseY + hopY + Math.sin(t * 2.2) * 0.012;
+      charObj.rotation.y = Math.sin(t * 1.1) * 0.08;
     }
 
+    flagGroup.position.y = 2.15 + hopY;
     flagGroup.rotation.x = THREE.MathUtils.lerp(flagGroup.rotation.x, flagRotX, damp(12));
     flagGroup.rotation.z = THREE.MathUtils.lerp(flagGroup.rotation.z, flagRotZ, damp(12));
 
