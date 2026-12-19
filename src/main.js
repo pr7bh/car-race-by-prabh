@@ -174,6 +174,12 @@ class RacingGame {
       this.renderer.setSize(window.innerWidth, window.innerHeight);
     });
 
+    // Unlock Web Audio immediately on first user gesture (essential for iOS Safari / mobile)
+    const unlockOnce = () => this.audio.unlock();
+    window.addEventListener('pointerdown', unlockOnce, { passive: true });
+    window.addEventListener('touchend', unlockOnce, { passive: true });
+    window.addEventListener('keydown', unlockOnce, { passive: true });
+
     window.addEventListener('keydown', (e) => {
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
@@ -708,17 +714,8 @@ class RacingGame {
           setTimeout(() => this.countdownEl.classList.add('hidden'), 650);
         }
       }
-      // Subtle revving feedback on countdown
-      const pc = this.readPlayerControls();
-      this.audio.updateEngine({
-        active: true,
-        speedRatio: 0,
-        rpm: pc.throttle ? 0.55 + Math.random() * 0.12 : 0.12,
-        throttle: pc.throttle,
-        driftIntensity: 0,
-        boosting: false,
-        onCurb: false,
-      });
+      // Keep car engine silent until active racing round begins (clean beeps only on countdown)
+      this.audio.updateEngine({ active: false, speedRatio: 0, rpm: 0, throttle: 0, driftIntensity: 0, boosting: false, onCurb: false });
       this.updateCamera(dt);
       this.renderer.render(this.scene, this.camera);
       return;
@@ -776,6 +773,8 @@ class RacingGame {
         driftIntensity: this.player.driftIntensity,
         boosting: this.player.boosting,
         onCurb: this.player.onCurb,
+        offRoad: this.player.offRoad,
+        carId: this.player.spec.id,
       });
 
       this.updateCamera(dt);
