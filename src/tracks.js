@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getPBRSet } from './assets.js';
 import { createTreeFactory } from './foliage.js';
+import { createRaceMarshal } from './marshal.js';
 import {
   createAsphaltPBR,
   createBarrierPBR,
@@ -522,6 +523,14 @@ export function buildTrack(def) {
   const pRight = pLeft.clone();
   pRight.position.x = barrierOffset - 0.4;
   gantry.add(pLeft, pRight);
+
+  // Female Race Starter Flag Marshal positioned visibly right beside the Start/Finish line!
+  const marshal = createRaceMarshal(def.theme === 'night' ? 0x00d4ff : 0xff2d20);
+  const marshalPos = s0.point.clone().addScaledVector(s0.right, barrierOffset - 2.35).addScaledVector(s0.tangent, -1.6);
+  marshal.root.position.copy(marshalPos);
+  // Angle toward approaching drivers & starting grid so her checkered flag reads clearly on countdown & finish!
+  marshal.root.rotation.y = startYaw + Math.PI * 0.72;
+  group.add(marshal.root);
 
   const bannerTex = createBillboardTexture('APEX GT', def.name.toUpperCase(), '#101622', def.accent);
   const cross = new THREE.Mesh(
@@ -1052,6 +1061,7 @@ export function buildTrack(def) {
     gantryLights,
     sun,
     flags,
+    marshal,
     waterBump,
     clouds: sky.userData.clouds || null,
     beacons,

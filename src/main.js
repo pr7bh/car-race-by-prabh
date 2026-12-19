@@ -762,7 +762,11 @@ class RacingGame {
     }
   }
 
-  updateTrackAtmosphere(now) {
+  updateTrackAtmosphere(now, dt = 1 / 60) {
+    // Update animated Race Starter Flag Marshal (raises flag on countdown, slashes GO, waves on finish/win!)
+    if (this.track && this.track.marshal) {
+      this.track.marshal.update(dt, this.state, this.countdownTimer, this.celebrating);
+    }
     // Snap sun shadow camera to discrete world-space texel increments to stop shadow swimming/vibration!
     if (this.track && this.player && this.track.sun) {
       const snap = 2.0;
@@ -804,7 +808,7 @@ class RacingGame {
     // Gently smooth delta-time spikes so occasional GC frames never yank the car or camera
     this.smoothDt = this.smoothDt * 0.78 + rawDt * 0.22;
     const dt = this.smoothDt;
-    this.updateTrackAtmosphere(now);
+    this.updateTrackAtmosphere(now, dt);
 
     if (this.state === 'menu') {
       // Rolling AI demo race behind the menu!
