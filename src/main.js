@@ -16,6 +16,7 @@ import {
 } from './physics.js';
 import { buildTrack, TRACK_DEFS } from './tracks.js';
 import { createEnvTexture } from './textures.js';
+import { resolveTrafficInteractions, spawnTraffic, stepTraffic } from './traffic.js';
 
 const STORAGE_KEY = 'apex_gt_records_v1';
 const DIFF_MULT = { easy: 0.84, normal: 0.96, hard: 1.06 };
@@ -77,6 +78,8 @@ class RacingGame {
     this.selectedCarIdx = 0;
     this.totalLaps = 3;
     this.difficulty = 'normal';
+    this.trafficMode = 'light';
+    this.traffic = [];
     this.camModeIdx = 0;
 
     // Runtime state
@@ -227,6 +230,14 @@ class RacingGame {
       });
     });
 
+    document.querySelectorAll('#traffic-selector .pill').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        this.trafficMode = pill.dataset.traffic;
+        document.querySelectorAll('#traffic-selector .pill').forEach((p) => p.classList.toggle('active', p === pill));
+        if (this.state === 'menu') this.respawnTraffic();
+      });
+    });
+
     this.updateMenuBestTime();
   }
 
@@ -363,7 +374,22 @@ class RacingGame {
     btn.textContent = muted ? 'OFF' : 'SFX';
   }
 
+  clearTraffic() {
+    this.traffic.forEach((v) => {
+      this.scene.remove(v.mesh.root);
+    });
+    this.traffic = [];
+  }
+
+  respawnTraffic() {
+    this.clearTraffic();
+    if (!this.track || this.trafficMode === 'off') return;
+    this.traffic = spawnTraffic(this.track, this.trafficMode);
+    this.traffic.forEach((v) => this.scene.add(v.mesh.root));
+  }
+
   clearSceneObjects() {
+    this.clearTraffic();
     if (this.track) {
       this.scene.remove(this.track.group);
       this.track.dispose();
@@ -445,6 +471,7 @@ class RacingGame {
     });
 
     this.player = this.racers.find((r) => r.isPlayer);
+    this.respawnTraffic();
     this.hud.setTrack(this.track, this.totalLaps, this.racers.length);
     this.snapCameraBehindPlayer();
   }
@@ -764,6 +791,10 @@ class RacingGame {
         stepCarPhysics(r, ctrl, this.track, dt, this.effects, null, this.raceTime, this.totalLaps, false);
       }
       resolveCarCollisions(this.racers, this.effects, null);
+      if (this.traffic.length) {
+        stepTraffic(this.traffic, this.track, dt);
+        resolveTrafficInteractions(this.racers, this.traffic, this.effects, null, null);
+      }
       this.effects.update(dt, this.camera);
       this.updateCamera(dt);
       this.renderScene();
@@ -843,6 +874,18 @@ class RacingGame {
       }
 
       resolveCarCollisions(this.racers, this.effects, (s) => this.onPlayerImpact(s));
+      if (this.traffic.length) {
+        stepTraffic(this.traffic, this.track, dt);
+        resolveTrafficInteractions(
+          this.racers,
+          this.traffic,
+          this.effects,
+          (s) => this.onPlayerImpact(s),
+          (label) => {
+            this.hud.showBanner(`NEAR MISS! ${label.toUpperCase()} +150`, 'boost', 900);
+          }
+        );
+      }
       this.updateRankings();
       if (playerJustFinished) {
         this.handlePlayerFinish();
@@ -853,7 +896,7 @@ class RacingGame {
       }
       this.effects.update(dt, this.camera);
 
-      const { rpm, speedRatio } = this.hud.update(this.player, this.racers, this.raceTime);
+      const { rpm, speedRatio } = this.hud.update(this.player, this.racers, this.raceTime, this.traffic);
       this.audio.updateEngine({
         active: true,
         speedRatio,

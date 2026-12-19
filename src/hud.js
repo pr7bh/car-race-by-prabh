@@ -47,7 +47,7 @@ export class MinimapRenderer {
     return [b.offX + (x - b.minX) * b.scale, b.offZ + (z - b.minZ) * b.scale];
   }
 
-  draw(racers) {
+  draw(racers, traffic = []) {
     if (!this.bounds || !this.samples.length) return;
     const ctx = this.ctx;
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -76,6 +76,15 @@ export class MinimapRenderer {
     ctx.beginPath();
     ctx.arc(sx, sy, 3.5, 0, Math.PI * 2);
     ctx.fill();
+
+    // Traffic vehicles (subtle small markers; oncoming in amber)
+    for (const v of traffic) {
+      const [vx, vy] = this.toCanvas(v.pos.x, v.pos.z);
+      ctx.beginPath();
+      ctx.arc(vx, vy, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = v.dirSign < 0 ? 'rgba(255,184,0,0.85)' : 'rgba(215,224,238,0.68)';
+      ctx.fill();
+    }
 
     // Cars (draw player on top)
     const ordered = [...racers].sort((a, b) => (a.isPlayer ? 1 : b.isPlayer ? -1 : 0));
@@ -144,7 +153,7 @@ export class HudController {
     }, 110);
   }
 
-  update(player, racers, raceTime) {
+  update(player, racers, raceTime, traffic = []) {
     const kmh = Math.round(Math.abs(player.forwardSpeed) * 3.6);
     const maxKmh = Math.round(player.spec.topSpeed * 3.6);
     const ratio = Math.min(1, kmh / Math.max(1, maxKmh));
@@ -177,7 +186,7 @@ export class HudController {
       this.elDriftPill.classList.add('hidden');
     }
 
-    this.minimap.draw(racers);
+    this.minimap.draw(racers, traffic);
 
     // Update live mini standings every 200ms
     const now = performance.now();
