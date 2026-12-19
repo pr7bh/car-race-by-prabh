@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getFerrariTemplate } from './assets.js';
 import { createCarbonTexture, createContactShadowTexture } from './textures.js';
 
 let sharedShadowTex = null;
@@ -122,7 +123,184 @@ function buildGlassCanopyGeometry() {
 let cachedBodyGeo = null;
 let cachedCanopyGeo = null;
 
-export function createCarMesh(colorHex, stripeHex, { addHeadlightBeam = false, underglow = false, isPlayer = false } = {}) {
+export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlightBeam = false, underglow = false, isPlayer = false } = {}) {
+  if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
+
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
+
+  // Soft realistic oval contact shadow
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.95, 5.5),
+    new THREE.MeshBasicMaterial({ map: sharedShadowTex, transparent: true, opacity: 0.82, depthWrite: false })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.04;
+  root.add(shadow);
+
+  // Optional subtle night underglow
+  if (underglow) {
+    const glow = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.15, 4.2),
+      new THREE.MeshBasicMaterial({
+        color: stripeHex === 0x151820 ? colorHex : stripeHex,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    glow.rotation.x = -Math.PI / 2;
+    glow.position.y = 0.065;
+    root.add(glow);
+  }
+
+  // Clone the real Ferrari 458 Italia GLB & orient front nose to +Z
+  const car = template.clone(true);
+  car.rotation.y = Math.PI;
+  car.scale.setScalar(1.06);
+
+  // Photorealistic clearcoat automotive materials
+  const bodyMat = new THREE.MeshPhysicalMaterial({
+    color: colorHex,
+    metalness: 0.88,
+    roughness: 0.14,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    envMapIntensity: 1.65,
+  });
+  const detailsMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    metalness: 0.92,
+    roughness: 0.28,
+    envMapIntensity: 1.4,
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0a1422,
+    metalness: 0.25,
+    roughness: 0.02,
+    transmission: 0.35,
+    transparent: true,
+    opacity: 0.88,
+    envMapIntensity: 1.8,
+  });
+  const tailMat = new THREE.MeshBasicMaterial({ color: 0x991010 });
+  const headMat = new THREE.MeshBasicMaterial({ color: 0xf8fcff });
+
+  car.traverse((child) => {
+    if (!child.isMesh) return;
+    child.castShadow = true;
+    child.receiveShadow = true;
+    const nm = (child.name || '').toLowerCase();
+    if (nm === 'body') {
+      child.material = bodyMat;
+    } else if (nm === 'glass') {
+      child.material = glassMat;
+    } else if (nm === 'lights_red') {
+      child.material = tailMat;
+    } else if (nm === 'lights') {
+      child.material = headMat;
+    } else if (nm === 'rim_fl' || nm === 'rim_fr' || nm === 'rim_rl' || nm === 'rim_rr' || nm === 'trim') {
+      child.material = detailsMat;
+    }
+  });
+
+  body.add(car);
+
+  // Wrap front wheel nodes inside steering pivot groups so steering doesn't fight wheel spin!
+  const wheels = [];
+  const frontPivots = [];
+  ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'].forEach((name) => {
+    const w = car.getObjectByName(name);
+    if (!w) return;
+    wheels.push(w);
+    if (name === 'wheel_fl' || name === 'wheel_fr') {
+      const parent = w.parent;
+      const pivot = new THREE.Group();
+      pivot.position.copy(w.position);
+      w.position.set(0, 0, 0);
+      parent.add(pivot);
+      pivot.add(w);
+      frontPivots.push(pivot);
+    }
+  });
+
+  // Real dynamic headlight beam on Neon Harbor
+  if (addHeadlightBeam) {
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xe6f8ff,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const beam = new THREE.Mesh(new THREE.PlaneGeometry(4.8, 17), beamMat);
+    beam.rotation.x = -Math.PI / 2;
+    beam.position.set(0, 0.16, 10.6);
+    body.add(beam);
+
+    if (isPlayer) {
+      const spot = new THREE.SpotLight(0xf2f8ff, 58, 82, Math.PI / 5.0, 0.55, 1.2);
+      spot.position.set(0, 0.85, 2.25);
+      spot.target.position.set(0, 0.0, 28);
+      body.add(spot, spot.target);
+    }
+  }
+
+  // Dual-layer Nitro exhaust flames positioned at the Ferrari's rear center exhaust exit (-Z)
+  const outerGeo = new THREE.ConeGeometry(0.18, 1.85, 10);
+  outerGeo.rotateX(-Math.PI / 2);
+  outerGeo.translate(0, 0, -0.92);
+  const innerGeo = new THREE.ConeGeometry(0.095, 1.2, 8);
+  innerGeo.rotateX(-Math.PI / 2);
+  innerGeo.translate(0, 0, -0.6);
+  const flameMat = new THREE.MeshBasicMaterial({
+    color: 0x00d8ff,
+    transparent: true,
+    opacity: 0.9,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: 0xe8fdff,
+    transparent: true,
+    opacity: 0.98,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const makeFlame = (x) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0.34, -2.42);
+    g.add(new THREE.Mesh(outerGeo, flameMat));
+    g.add(new THREE.Mesh(innerGeo, coreMat));
+    g.visible = false;
+    return g;
+  };
+  const flameL = makeFlame(-0.18);
+  const flameR = makeFlame(0.18);
+  body.add(flameL, flameR);
+
+  return {
+    root,
+    body,
+    tailMat,
+    flameL,
+    flameR,
+    flameMat,
+    wheels,
+    frontPivots,
+    isFerrari: true,
+  };
+}
+
+export function createCarMesh(colorHex, stripeHex, opts = {}) {
+  const ferrari = getFerrariTemplate();
+  if (ferrari) {
+    return createFerrariCarMesh(ferrari, colorHex, stripeHex, opts);
+  }
+  const { addHeadlightBeam = false, underglow = false, isPlayer = false } = opts;
   if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
   if (!sharedCarbonTex) sharedCarbonTex = createCarbonTexture();
   if (!cachedBodyGeo) cachedBodyGeo = buildSculptedBodyGeometry();

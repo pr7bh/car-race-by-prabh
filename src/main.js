@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { loadHDRI, preloadFerrari } from './assets.js';
 import { SoundEngine } from './audio.js';
 import { AI_COLORS, CAR_SPECS, createCarMesh } from './cars.js';
 import { formatTime, HudController, ordinal } from './hud.js';
@@ -34,18 +39,31 @@ class RacingGame {
   constructor() {
     this.canvas = document.getElementById('game-canvas');
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const isMobile = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.toneMappingExposure = 1.08;
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmrem.compileEquirectangularShader();
     this.envTarget = null;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.25, 1300);
+
+    // Subtle cinematic bloom post-processing (glowing taillights, sun glint & neon reflections)
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.22, // subtle photographic glow strength
+      0.35, // tight radius
+      0.92  // only bright lights/reflections bloom
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
 
     this.audio = new SoundEngine();
     this.effects = new EffectsManager(this.scene);
@@ -89,9 +107,52 @@ class RacingGame {
     this.bindEvents();
     this.loadTrackAndCars(true);
 
+    // Stream in the real Ferrari 458 Italia GLB immediately & upgrade cars live when ready
+    preloadFerrari().then((template) => {
+      if (!template) return;
+      this.upgradeRacersToFerrari();
+    });
+
     this.lastFrame = performance.now();
     this.loop = this.loop.bind(this);
     requestAnimationFrame(this.loop);
+  }
+
+  upgradeRacersToFerrari() {
+    if (!this.track || !this.racers.length) return;
+    const def = this.track.def;
+    const addBeam = def.theme === 'night';
+    const underglow = def.theme === 'night';
+    this.racers.forEach((r) => {
+      if (r.mesh.isFerrari) return;
+      const newMesh = createCarMesh(r.color, r.stripe, {
+        addHeadlightBeam: addBeam,
+        underglow,
+        isPlayer: r.isPlayer,
+      });
+      newMesh.root.position.copy(r.pos);
+      newMesh.root.rotation.y = r.yaw;
+      this.scene.remove(r.mesh.root);
+      this.scene.add(newMesh.root);
+      r.mesh = newMesh;
+    });
+  }
+
+  applyTrackHDRI(def) {
+    const reqId = def.id;
+    loadHDRI(reqId).then((hdrTex) => {
+      if (!hdrTex || !this.track || this.track.def.id !== reqId) return;
+      if (this.envTarget) {
+        this.envTarget.dispose();
+        this.envTarget = null;
+      }
+      this.envTarget = this.pmrem.fromEquirectangular(hdrTex);
+      this.scene.environment = this.envTarget.texture;
+    });
+  }
+
+  renderScene() {
+    this.composer.render();
   }
 
   recordKey() {
@@ -169,9 +230,13 @@ class RacingGame {
 
   bindEvents() {
     window.addEventListener('resize', () => {
-      this.camera.aspect = window.innerWidth / window.innerHeight;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.renderer.setSize(w, h);
+      this.composer.setSize(w, h);
+      this.bloomPass.resolution.set(w, h);
     });
 
     // Unlock Web Audio immediately on first user gesture (essential for iOS Safari / mobile)
@@ -318,9 +383,13 @@ class RacingGame {
     this.scene.add(this.track.group);
     this.scene.fog = new THREE.FogExp2(def.fogColor, def.fogDensity);
     this.scene.background = new THREE.Color(def.skyHorizon);
-    this.renderer.toneMappingExposure = def.theme === 'night' ? 1.24 : def.theme === 'alpine' ? 1.06 : 1.08;
+    this.renderer.toneMappingExposure = def.theme === 'night' ? 1.18 : def.theme === 'alpine' ? 1.02 : 1.04;
+    if (this.bloomPass) {
+      this.bloomPass.strength = def.theme === 'night' ? 0.36 : 0.18;
+      this.bloomPass.threshold = def.theme === 'night' ? 0.84 : 0.94;
+    }
 
-    // Real sky-matched reflective environment map for glossy car paint, glass & water
+    // Immediate procedural env map while the real Poly Haven 360° HDRI streams in
     if (this.envTarget) {
       this.envTarget.dispose();
       this.envTarget = null;
@@ -329,6 +398,7 @@ class RacingGame {
     this.envTarget = this.pmrem.fromEquirectangular(envRaw);
     this.scene.environment = this.envTarget.texture;
     envRaw.dispose();
+    this.applyTrackHDRI(def);
 
     const addBeam = def.theme === 'night';
     const underglow = def.theme === 'night';
@@ -677,12 +747,12 @@ class RacingGame {
       resolveCarCollisions(this.racers, this.effects, null);
       this.effects.update(dt, this.camera);
       this.updateCamera(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.renderScene();
       return;
     }
 
     if (this.state === 'paused') {
-      this.renderer.render(this.scene, this.camera);
+      this.renderScene();
       return;
     }
 
@@ -717,7 +787,7 @@ class RacingGame {
       // Keep car engine silent until active racing round begins (clean beeps only on countdown)
       this.audio.updateEngine({ active: false, speedRatio: 0, rpm: 0, throttle: 0, driftIntensity: 0, boosting: false, onCurb: false });
       this.updateCamera(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.renderScene();
       return;
     }
 
@@ -759,7 +829,7 @@ class RacingGame {
         this.handlePlayerFinish();
         this.effects.update(dt, this.camera);
         this.updateCamera(dt);
-        this.renderer.render(this.scene, this.camera);
+        this.renderScene();
         return;
       }
       this.effects.update(dt, this.camera);
@@ -778,7 +848,7 @@ class RacingGame {
       });
 
       this.updateCamera(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.renderScene();
       return;
     }
 
@@ -790,7 +860,7 @@ class RacingGame {
       }
       this.effects.update(dt, this.camera);
       this.updateCamera(dt);
-      this.renderer.render(this.scene, this.camera);
+      this.renderScene();
     }
   }
 }

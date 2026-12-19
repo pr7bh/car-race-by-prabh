@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { getPBRSet } from './assets.js';
+import { createTreeFactory } from './foliage.js';
 import {
   createAsphaltPBR,
   createBarrierPBR,
@@ -364,14 +366,39 @@ export function buildTrack(def) {
   }
   terrainGeo.computeVertexNormals();
 
-  const groundPBR = createGroundPBR(def.groundBase, def.groundAlt, def.groundGrid);
-  const terrainMat = new THREE.MeshStandardMaterial({
-    map: groundPBR.map,
-    bumpMap: groundPBR.bumpMap,
-    bumpScale: def.theme === 'night' ? 0.15 : 0.45,
-    roughness: def.theme === 'night' ? 0.72 : 0.96,
-    metalness: def.theme === 'night' ? 0.22 : 0.02,
-  });
+  // Real Poly Haven Photographic Terrain PBR (grass on Suncoast, rocky scree on Alpine, urban concrete on Night)
+  let terrainMat;
+  if (def.theme === 'day') {
+    const grass = getPBRSet('grass', 38, 38);
+    terrainMat = new THREE.MeshStandardMaterial({
+      map: grass.map,
+      normalMap: grass.normalMap,
+      normalScale: new THREE.Vector2(1.2, 1.2),
+      roughnessMap: grass.roughnessMap,
+      roughness: 0.96,
+      metalness: 0.0,
+    });
+  } else if (def.theme === 'alpine') {
+    const rock = getPBRSet('rock', 34, 34);
+    terrainMat = new THREE.MeshStandardMaterial({
+      map: rock.map,
+      normalMap: rock.normalMap,
+      normalScale: new THREE.Vector2(1.3, 1.3),
+      roughnessMap: rock.roughnessMap,
+      roughness: 0.94,
+      metalness: 0.02,
+      color: 0xbec9d4,
+    });
+  } else {
+    const groundPBR = createGroundPBR(def.groundBase, def.groundAlt, def.groundGrid);
+    terrainMat = new THREE.MeshStandardMaterial({
+      map: groundPBR.map,
+      bumpMap: groundPBR.bumpMap,
+      bumpScale: 0.15,
+      roughness: 0.72,
+      metalness: 0.22,
+    });
+  }
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
@@ -400,17 +427,18 @@ export function buildTrack(def) {
     group.add(water);
   }
 
-  // Ultra-HD PBR Asphalt Road Ribbon (diffuse + micro-aggregate bump + worn rubber roughness!)
+  // Ultra-HD Asphalt Road Ribbon (crisp lane markings + REAL Poly Haven photographic normal & roughness maps!)
   const asphaltPBR = createAsphaltPBR(def.theme);
+  const realAsphalt = getPBRSet('asphalt', 1, 1);
   const roadGeo = makeRibbonGeometry(samples, -roadHalf, roadHalf, 0.04, 1, 0.048);
   const roadMat = new THREE.MeshStandardMaterial({
     map: asphaltPBR.map,
-    bumpMap: asphaltPBR.bumpMap,
-    bumpScale: 0.14,
-    roughnessMap: asphaltPBR.roughnessMap,
-    roughness: def.theme === 'night' ? 0.62 : 0.92,
-    metalness: def.theme === 'night' ? 0.22 : 0.06,
-    envMapIntensity: def.theme === 'night' ? 1.35 : 0.75,
+    normalMap: realAsphalt.normalMap,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughnessMap: realAsphalt.roughnessMap,
+    roughness: def.theme === 'night' ? 0.56 : 0.88,
+    metalness: def.theme === 'night' ? 0.24 : 0.06,
+    envMapIntensity: def.theme === 'night' ? 1.45 : 0.85,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
@@ -777,36 +805,44 @@ export function buildTrack(def) {
   // Blinking aviation beacons on Neon Harbor skyscrapers
   const beacons = [];
 
-  // Distant scenic mountain ring on Alpine Hairpins
+  // Distant realistic snow-capped mountain ring on Alpine Hairpins (real rock + snow PBR!)
+  const rockPBR = def.theme === 'alpine' ? getPBRSet('rock', 3, 3) : null;
+  const snowPBR = def.theme === 'alpine' ? getPBRSet('snow', 2, 2) : null;
   if (def.theme === 'alpine') {
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x5c6875, roughness: 0.96, flatShading: true });
-    const snowMat = new THREE.MeshStandardMaterial({ color: 0xf1f6fc, roughness: 0.78, flatShading: true });
-    for (let i = 0; i < 16; i++) {
-      const ang = (i / 16) * Math.PI * 2;
-      const dist = 370 + (i % 3) * 45;
-      const h = 95 + (i % 4) * 32;
-      const r = 68 + (i % 3) * 24;
+    const rockMat = new THREE.MeshStandardMaterial({
+      map: rockPBR.map,
+      normalMap: rockPBR.normalMap,
+      roughnessMap: rockPBR.roughnessMap,
+      roughness: 0.96,
+    });
+    const snowMat = new THREE.MeshStandardMaterial({
+      map: snowPBR.map,
+      normalMap: snowPBR.normalMap,
+      roughnessMap: snowPBR.roughnessMap,
+      roughness: 0.72,
+    });
+    for (let i = 0; i < 18; i++) {
+      const ang = (i / 18) * Math.PI * 2;
+      const dist = 360 + (i % 3) * 48;
+      const h = 105 + (i % 4) * 38;
+      const r = 74 + (i % 3) * 26;
       const mtn = new THREE.Group();
-      mtn.position.set(Math.cos(ang) * dist, -12, Math.sin(ang) * dist);
-      const base = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), rockMat);
+      mtn.position.set(Math.cos(ang) * dist, -14, Math.sin(ang) * dist);
+      const base = new THREE.Mesh(new THREE.ConeGeometry(r, h, 9), rockMat);
       base.position.y = h * 0.5;
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(r * 0.42, h * 0.4, 7), snowMat);
-      cap.position.y = h * 0.81;
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(r * 0.44, h * 0.42, 9), snowMat);
+      cap.position.y = h * 0.80;
       mtn.add(base, cap);
       group.add(mtn);
     }
   }
 
-  // Theme-specific environment props (trees, palms, alpine rocks, window-lit towers)
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b472d, roughness: 0.94 });
-  const leafPalette =
-    def.theme === 'alpine'
-      ? [0x2f594b, 0x3b6b59, 0xe8f1f8]
-      : [0x2f7a38, 0x3f9142, 0x2a6d33, 0x4ca146];
+  // Real photorealistic branching trees, coastal palms & snow-dusted alpine pines!
+  const treeFactory = def.theme !== 'night' ? createTreeFactory(getPBRSet('bark', 1, 3), def.theme) : null;
   const windowTexA = def.theme === 'night' ? createBuildingWindowTexture('#00f0ff') : null;
   const windowTexB = def.theme === 'night' ? createBuildingWindowTexture('#ff2fa8') : null;
 
-  const propTarget = def.theme === 'night' ? 105 : 195;
+  const propTarget = def.theme === 'night' ? 110 : 210;
   let placed = 0;
   let attempts = 0;
   while (placed < propTarget && attempts < 1600) {
@@ -873,74 +909,38 @@ export function buildTrack(def) {
           group.add(ant, beacon);
         }
       }
-    } else if (def.theme === 'alpine' && rand() > 0.65) {
-      // Alpine rock boulder
-      const r = 3.5 + rand() * 9;
+    } else if (def.theme === 'alpine' && rand() > 0.72) {
+      // Photorealistic rock boulder (Poly Haven rock PBR!)
+      const r = 3.2 + rand() * 8.5;
       const rock = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(r, 0),
-        new THREE.MeshStandardMaterial({ color: 0x6f7a85, roughness: 0.92, flatShading: true })
+        new THREE.DodecahedronGeometry(r, 1),
+        new THREE.MeshStandardMaterial({
+          map: rockPBR.map,
+          normalMap: rockPBR.normalMap,
+          roughnessMap: rockPBR.roughnessMap,
+          roughness: 0.94,
+        })
       );
-      rock.position.set(px, py + r * 0.4, pz);
-      rock.scale.set(1.1, 0.8 + rand() * 0.9, 1.0);
+      rock.position.set(px, py + r * 0.36, pz);
+      rock.scale.set(1.15, 0.78 + rand() * 0.8, 1.0);
       rock.rotation.set(rand(), rand(), rand());
       rock.castShadow = true;
+      rock.receiveShadow = true;
       group.add(rock);
-    } else if (def.theme === 'day' && rand() > 0.6) {
-      // Coastal palm tree!
-      const palm = new THREE.Group();
-      const sc = 0.9 + rand() * 0.7;
+    } else if (def.theme === 'day' && rand() > 0.56) {
+      // Real curved Coastal Palm Tree with 11 feathered alpha-cutout fronds!
+      const palm = treeFactory.buildPalmTree(0.95 + rand() * 0.65, rand);
       palm.position.set(px, py, pz);
-      palm.rotation.y = rand() * Math.PI * 2;
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22 * sc, 0.42 * sc, 7.2 * sc, 6), trunkMat);
-      trunk.position.y = 3.5 * sc;
-      trunk.rotation.z = 0.1;
-      trunk.castShadow = true;
-      palm.add(trunk);
-
-      const frondMat = new THREE.MeshStandardMaterial({ color: 0x3b8c3b, roughness: 0.82, side: THREE.DoubleSide });
-      for (let f = 0; f < 6; f++) {
-        const ang = (f / 6) * Math.PI * 2;
-        const frond = new THREE.Mesh(new THREE.BoxGeometry(0.95 * sc, 0.12, 3.8 * sc), frondMat);
-        frond.position.set(-0.35 * sc + Math.sin(ang) * 1.65 * sc, 6.9 * sc, Math.cos(ang) * 1.65 * sc);
-        frond.rotation.y = ang;
-        frond.rotation.x = 0.48;
-        palm.add(frond);
-      }
       group.add(palm);
+    } else if (def.theme === 'alpine') {
+      // Real snow-dusted Alpine Spruce with 9 tiered alpha-cutout pine bough whorls!
+      const pine = treeFactory.buildPineTree(0.9 + rand() * 0.9, rand);
+      pine.position.set(px, py, pz);
+      group.add(pine);
     } else {
-      // Multi-cluster stylized pine / coastal tree
-      const tree = new THREE.Group();
-      const sc = 0.85 + rand() * 1.15;
+      // Real branching Broadleaf Oak / Mediterranean tree with layered leaf-cluster cards!
+      const tree = treeFactory.buildBroadleafTree(0.9 + rand() * 0.75, rand);
       tree.position.set(px, py, pz);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.32 * sc, 0.48 * sc, 3.8 * sc, 6), trunkMat);
-      trunk.position.y = 1.9 * sc;
-      trunk.castShadow = true;
-      tree.add(trunk);
-
-      const leafMat = new THREE.MeshStandardMaterial({
-        color: leafPalette[Math.floor(rand() * leafPalette.length)],
-        roughness: 0.86,
-        flatShading: true,
-      });
-      if (def.theme === 'alpine') {
-        const c1 = new THREE.Mesh(new THREE.ConeGeometry(2.9 * sc, 5.8 * sc, 7), leafMat);
-        c1.position.y = 4.6 * sc;
-        c1.castShadow = true;
-        const c2 = new THREE.Mesh(new THREE.ConeGeometry(2.1 * sc, 4.4 * sc, 7), leafMat);
-        c2.position.y = 7.4 * sc;
-        const c3 = new THREE.Mesh(new THREE.ConeGeometry(1.25 * sc, 3.0 * sc, 7), leafMat);
-        c3.position.y = 9.6 * sc;
-        tree.add(c1, c2, c3);
-      } else {
-        const crown1 = new THREE.Mesh(new THREE.IcosahedronGeometry(2.5 * sc, 0), leafMat);
-        crown1.position.set(0, 4.9 * sc, 0);
-        crown1.castShadow = true;
-        const crown2 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.8 * sc, 0), leafMat);
-        crown2.position.set(1.2 * sc, 4.2 * sc, 0.6 * sc);
-        const crown3 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.6 * sc, 0), leafMat);
-        crown3.position.set(-1.1 * sc, 4.5 * sc, -0.7 * sc);
-        tree.add(crown1, crown2, crown3);
-      }
       group.add(tree);
     }
     placed++;
@@ -1030,17 +1030,12 @@ export function buildTrack(def) {
   }
 
   function dispose() {
+    if (treeFactory) treeFactory.dispose();
     group.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        mats.forEach((m) => {
-          if (m.map) m.map.dispose();
-          if (m.bumpMap) m.bumpMap.dispose();
-          if (m.roughnessMap) m.roughnessMap.dispose();
-          if (m.emissiveMap) m.emissiveMap.dispose();
-          m.dispose();
-        });
+        mats.forEach((m) => m.dispose());
       }
     });
   }
