@@ -312,7 +312,9 @@ export function buildTrack(def) {
   const sun = new THREE.DirectionalLight(def.sunColor, def.sunInt);
   sun.position.copy(def.sunPos);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  const isMobileShadow = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  const sSize = isMobileShadow ? 1024 : 2048;
+  sun.shadow.mapSize.set(sSize, sSize);
   sun.shadow.camera.near = 10;
   sun.shadow.camera.far = 420;
   const sBound = 85;

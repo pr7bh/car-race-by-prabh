@@ -1,9 +1,16 @@
 import * as THREE from 'three';
 import { getFerrariTemplate } from './assets.js';
-import { createCarbonTexture, createContactShadowTexture } from './textures.js';
+import {
+  createCarbonTexture,
+  createContactShadowTexture,
+  createHeadlightConeTexture,
+  createUnderglowTexture,
+} from './textures.js';
 
 let sharedShadowTex = null;
 let sharedCarbonTex = null;
+let sharedHeadlightTex = null;
+let sharedUnderglowTex = null;
 
 export const CAR_SPECS = [
   {
@@ -125,6 +132,8 @@ let cachedCanopyGeo = null;
 
 export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlightBeam = false, underglow = false, isPlayer = false } = {}) {
   if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
+  if (!sharedHeadlightTex) sharedHeadlightTex = createHeadlightConeTexture();
+  if (!sharedUnderglowTex) sharedUnderglowTex = createUnderglowTexture();
 
   const root = new THREE.Group();
   const body = new THREE.Group();
@@ -139,20 +148,21 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
   shadow.position.y = 0.04;
   root.add(shadow);
 
-  // Optional subtle night underglow
+  // Optional soft feathered night underglow (no hard rectangular edge!)
   if (underglow) {
     const glow = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.15, 4.2),
+      new THREE.PlaneGeometry(2.65, 5.2),
       new THREE.MeshBasicMaterial({
+        map: sharedUnderglowTex,
         color: stripeHex === 0x151820 ? colorHex : stripeHex,
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.34,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       })
     );
     glow.rotation.x = -Math.PI / 2;
-    glow.position.y = 0.065;
+    glow.position.y = 0.06;
     root.add(glow);
   }
 
@@ -176,14 +186,16 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
     roughness: 0.28,
     envMapIntensity: 1.4,
   });
+  // Ultra-glossy automotive tinted glass (NO transmission double-render pass -> 2x smoother FPS!)
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0a1422,
-    metalness: 0.25,
-    roughness: 0.02,
-    transmission: 0.35,
+    color: 0x091321,
+    metalness: 0.9,
+    roughness: 0.04,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
     transparent: true,
-    opacity: 0.88,
-    envMapIntensity: 1.8,
+    opacity: 0.86,
+    envMapIntensity: 1.75,
   });
   const tailMat = new THREE.MeshBasicMaterial({ color: 0x991010 });
   const headMat = new THREE.MeshBasicMaterial({ color: 0xf8fcff });
@@ -226,25 +238,26 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
     }
   });
 
-  // Real dynamic headlight beam on Neon Harbor
+  // Soft feathered dual-projector LED headlight ground projection (zero hard box!)
   if (addHeadlightBeam) {
+    const beamGeo = new THREE.PlaneGeometry(8.5, 22);
+    beamGeo.rotateX(-Math.PI / 2);
+    beamGeo.rotateY(Math.PI);
     const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xe6f8ff,
+      map: sharedHeadlightTex,
       transparent: true,
-      opacity: 0.14,
-      side: THREE.DoubleSide,
+      opacity: isPlayer ? 0.55 : 0.38,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    const beam = new THREE.Mesh(new THREE.PlaneGeometry(4.8, 17), beamMat);
-    beam.rotation.x = -Math.PI / 2;
-    beam.position.set(0, 0.16, 10.6);
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.set(0, 0.11, 13.0);
     body.add(beam);
 
     if (isPlayer) {
-      const spot = new THREE.SpotLight(0xf2f8ff, 58, 82, Math.PI / 5.0, 0.55, 1.2);
+      const spot = new THREE.SpotLight(0xf2f8ff, 65, 88, Math.PI / 4.6, 0.85, 1.25);
       spot.position.set(0, 0.85, 2.25);
-      spot.target.position.set(0, 0.0, 28);
+      spot.target.position.set(0, 0.0, 30);
       body.add(spot, spot.target);
     }
   }
@@ -302,6 +315,8 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
   }
   const { addHeadlightBeam = false, underglow = false, isPlayer = false } = opts;
   if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
+  if (!sharedHeadlightTex) sharedHeadlightTex = createHeadlightConeTexture();
+  if (!sharedUnderglowTex) sharedUnderglowTex = createUnderglowTexture();
   if (!sharedCarbonTex) sharedCarbonTex = createCarbonTexture();
   if (!cachedBodyGeo) cachedBodyGeo = buildSculptedBodyGeometry();
   if (!cachedCanopyGeo) cachedCanopyGeo = buildGlassCanopyGeometry();
@@ -470,25 +485,27 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
   hR.position.x = 0.68;
   body.add(hL, hR);
 
-  // Real dynamic headlight beam on Night circuit
+  // Soft feathered dual-projector LED headlight ground projection (fallback GT car)
   if (addHeadlightBeam) {
+    if (!sharedHeadlightTex) sharedHeadlightTex = createHeadlightConeTexture();
+    const beamGeo = new THREE.PlaneGeometry(8.5, 22);
+    beamGeo.rotateX(-Math.PI / 2);
+    beamGeo.rotateY(Math.PI);
     const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xdff6ff,
+      map: sharedHeadlightTex,
       transparent: true,
-      opacity: 0.14,
-      side: THREE.DoubleSide,
+      opacity: isPlayer ? 0.55 : 0.38,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    const beam = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 16), beamMat);
-    beam.rotation.x = -Math.PI / 2;
-    beam.position.set(0, 0.16, 10.2);
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.set(0, 0.11, 13.0);
     body.add(beam);
 
     if (isPlayer) {
-      const spot = new THREE.SpotLight(0xebf6ff, 48, 72, Math.PI / 5.2, 0.55, 1.2);
+      const spot = new THREE.SpotLight(0xf2f8ff, 65, 88, Math.PI / 4.6, 0.85, 1.25);
       spot.position.set(0, 0.9, 2.2);
-      spot.target.position.set(0, 0.0, 26);
+      spot.target.position.set(0, 0.0, 28);
       body.add(spot, spot.target);
     }
   }

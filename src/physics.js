@@ -291,7 +291,7 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
   racer.pitch = THREE.MathUtils.lerp(racer.pitch, targetPitch, Math.min(1, dt * 10));
   racer.wheelSpin += fwd * dt * 1.85;
 
-  const curbShake = racer.onCurb && racer.speed > 10 ? Math.sin(raceTime * 55) * 0.045 : 0;
+  const curbShake = racer.onCurb && racer.speed > 12 ? Math.sin(raceTime * 42) * 0.015 : 0;
 
   const m = racer.mesh;
   m.root.position.set(racer.pos.x, racer.pos.y + curbShake, racer.pos.z);

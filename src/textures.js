@@ -386,6 +386,77 @@ export function createContactShadowTexture() {
   return new THREE.CanvasTexture(c);
 }
 
+// Soft feathered dual-projector LED headlight ground projection (zero hard box edges!)
+export function createHeadlightConeTexture() {
+  const W = 256;
+  const H = 512;
+  const c = makeCanvas(W, H);
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+
+  // Two soft overlapping elliptical projector cones fanning forward (+Z maps bottom->top)
+  const drawBeam = (baseX, spreadX) => {
+    const g = ctx.createLinearGradient(0, H, 0, 0);
+    g.addColorStop(0.0, 'rgba(235, 248, 255, 0.58)');
+    g.addColorStop(0.18, 'rgba(220, 242, 255, 0.34)');
+    g.addColorStop(0.55, 'rgba(195, 232, 255, 0.12)');
+    g.addColorStop(1.0, 'rgba(180, 225, 255, 0.0)');
+    ctx.fillStyle = g;
+
+    ctx.beginPath();
+    ctx.moveTo(baseX - 10, H);
+    ctx.quadraticCurveTo(spreadX - 58, H * 0.42, spreadX - 78, 0);
+    ctx.lineTo(spreadX + 78, 0);
+    ctx.quadraticCurveTo(spreadX + 58, H * 0.42, baseX + 10, H);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  // Use subtle radial blur masking for buttery soft lateral falloff
+  ctx.filter = 'blur(14px)';
+  drawBeam(W * 0.36, W * 0.30);
+  drawBeam(W * 0.64, W * 0.70);
+  ctx.filter = 'none';
+
+  // Soft outer vignette fade so zero edge ever touches canvas bounds
+  ctx.globalCompositeOperation = 'destination-in';
+  const maskX = ctx.createLinearGradient(0, 0, W, 0);
+  maskX.addColorStop(0.0, 'rgba(0,0,0,0)');
+  maskX.addColorStop(0.18, 'rgba(0,0,0,1)');
+  maskX.addColorStop(0.82, 'rgba(0,0,0,1)');
+  maskX.addColorStop(1.0, 'rgba(0,0,0,0)');
+  ctx.fillStyle = maskX;
+  ctx.fillRect(0, 0, W, H);
+
+  const maskY = ctx.createLinearGradient(0, 0, 0, H);
+  maskY.addColorStop(0.0, 'rgba(0,0,0,0)');
+  maskY.addColorStop(0.18, 'rgba(0,0,0,1)');
+  maskY.addColorStop(0.95, 'rgba(0,0,0,1)');
+  maskY.addColorStop(1.0, 'rgba(0,0,0,0)');
+  ctx.fillStyle = maskY;
+  ctx.fillRect(0, 0, W, H);
+  ctx.globalCompositeOperation = 'source-over';
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createUnderglowTexture() {
+  const c = makeCanvas(128, 256);
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 128, 12, 64, 128, 108);
+  g.addColorStop(0.0, 'rgba(255,255,255,0.65)');
+  g.addColorStop(0.55, 'rgba(255,255,255,0.22)');
+  g.addColorStop(1.0, 'rgba(255,255,255,0)');
+  ctx.save();
+  ctx.scale(0.62, 1.0);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 206, 256);
+  ctx.restore();
+  return new THREE.CanvasTexture(c);
+}
+
 export function createCheckerTexture() {
   const c = makeCanvas(512, 128);
   const ctx = c.getContext('2d');

@@ -273,7 +273,6 @@ export function createTreeFactory(barkPBR, theme = 'day') {
         card.rotation.z = (rand() - 0.5) * 0.4;
         const cs = (idx === 0 ? 1.1 : 0.88) + rand() * 0.24;
         card.scale.setScalar(cs);
-        card.castShadow = true;
         g.add(card);
       }
     });
@@ -303,7 +302,6 @@ export function createTreeFactory(barkPBR, theme = 'day') {
       const frond = new THREE.Mesh(frondGeo, palmMat);
       frond.rotation.y = ang;
       frond.rotation.x = (i % 3 === 0 ? 0.55 : i % 3 === 1 ? 0.92 : 1.28) + (rand() - 0.5) * 0.15;
-      frond.castShadow = true;
       crown.add(frond);
     }
     g.add(crown);
@@ -331,7 +329,6 @@ export function createTreeFactory(barkPBR, theme = 'day') {
       bough.rotation.y = t * 1.17 + rand() * 0.3;
       bough.rotation.x = (rand() - 0.5) * 0.08;
       bough.scale.setScalar(radiusScale);
-      bough.castShadow = true;
       g.add(bough);
     }
     g.scale.setScalar(scale);

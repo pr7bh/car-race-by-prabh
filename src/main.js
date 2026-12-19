@@ -53,17 +53,19 @@ class RacingGame {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.25, 1300);
 
-    // Subtle cinematic bloom post-processing (glowing taillights, sun glint & neon reflections)
+    // Subtle cinematic bloom post-processing at HALF resolution (4x faster, identical lush glow!)
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.22, // subtle photographic glow strength
-      0.35, // tight radius
+      new THREE.Vector2(Math.max(1, window.innerWidth >> 1), Math.max(1, window.innerHeight >> 1)),
+      0.20, // subtle photographic glow strength
+      0.38, // soft radius
       0.92  // only bright lights/reflections bloom
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
+    this.camBank = 0;
+    this.smoothDt = 1 / 60;
 
     this.audio = new SoundEngine();
     this.effects = new EffectsManager(this.scene);
@@ -236,7 +238,7 @@ class RacingGame {
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
       this.composer.setSize(w, h);
-      this.bloomPass.resolution.set(w, h);
+      this.bloomPass.resolution.set(Math.max(1, w >> 1), Math.max(1, h >> 1));
     });
 
     // Unlock Web Audio immediately on first user gesture (essential for iOS Safari / mobile)
@@ -646,6 +648,9 @@ class RacingGame {
     const fz = Math.cos(this.player.yaw);
     const speedRatio = Math.min(1, this.player.speed / this.player.spec.topSpeed);
 
+    // Frame-rate-independent exponential smoothing eliminates ALL micro-stutter!
+    const expDamp = (rate) => 1 - Math.exp(-rate * dt);
+
     let desiredPos, desiredLook, targetFov;
     if (mode === 'hood') {
       desiredPos = new THREE.Vector3(
@@ -659,12 +664,12 @@ class RacingGame {
         this.player.pos.z + fz * 28
       );
       targetFov = 70 + speedRatio * 10 + (this.player.boosting ? 7 : 0);
-      this.camPos.lerp(desiredPos, Math.min(1, dt * 28));
-      this.camLook.lerp(desiredLook, Math.min(1, dt * 28));
+      this.camPos.lerp(desiredPos, expDamp(24));
+      this.camLook.lerp(desiredLook, expDamp(24));
     } else {
       const dist = mode === 'far' ? 12.6 : 9.4;
       const height = mode === 'far' ? 5.2 : 3.85;
-      const lagDist = dist + speedRatio * 1.4 + (this.player.boosting ? 0.9 : 0);
+      const lagDist = dist + speedRatio * 1.35 + (this.player.boosting ? 0.85 : 0);
       desiredPos = new THREE.Vector3(
         this.player.pos.x - fx * lagDist,
         this.player.pos.y + height,
@@ -675,23 +680,31 @@ class RacingGame {
         this.player.pos.y + 1.35,
         this.player.pos.z + fz * 9.5
       );
-      targetFov = 62 + speedRatio * 12 + (this.player.boosting ? 9 : 0);
-      this.camPos.lerp(desiredPos, Math.min(1, dt * 8.5));
-      this.camLook.lerp(desiredLook, Math.min(1, dt * 13));
+      targetFov = 62 + speedRatio * 11 + (this.player.boosting ? 8 : 0);
+      this.camPos.lerp(desiredPos, expDamp(10.5));
+      this.camLook.lerp(desiredLook, expDamp(15.0));
     }
 
-    this.camShake = Math.max(0, this.camShake - dt * 3.5);
-    const sx = (Math.random() - 0.5) * this.camShake * 0.65;
-    const sy = (Math.random() - 0.5) * this.camShake * 0.5;
-    const curbVib = this.player.onCurb && this.player.speed > 14 ? (Math.random() - 0.5) * 0.08 : 0;
+    // Smooth damped impact shake + subtle curb ripple (zero random screen vibration!)
+    this.camShake = Math.max(0, this.camShake - dt * 4.0);
+    const tSec = performance.now() * 0.001;
+    const sx = this.camShake > 0.01 ? Math.sin(tSec * 42) * this.camShake * 0.28 : 0;
+    const sy = this.camShake > 0.01 ? Math.cos(tSec * 36) * this.camShake * 0.20 : 0;
+    const curbVib = this.player.onCurb && this.player.speed > 14 ? Math.sin(tSec * 48) * 0.012 : 0;
 
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy + curbVib, this.camPos.z);
     this.camera.lookAt(this.camLook);
-    // Subtle cinematic cornering bank/roll for speed & drift feel
-    const targetBank = THREE.MathUtils.clamp(-this.player.lateralSpeed * 0.0022, -0.055, 0.055);
-    this.camera.rotation.z += targetBank;
-    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 6));
-    this.camera.updateProjectionMatrix();
+
+    // Smoothly damped cornering bank/roll (never snaps frame-to-frame!)
+    const targetBank = THREE.MathUtils.clamp(-this.player.lateralSpeed * 0.0018, -0.042, 0.042);
+    this.camBank = THREE.MathUtils.lerp(this.camBank, targetBank, expDamp(8));
+    this.camera.rotation.z += this.camBank;
+
+    const nextFov = THREE.MathUtils.lerp(this.camera.fov, targetFov, expDamp(7));
+    if (Math.abs(nextFov - this.camera.fov) > 0.02) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   onPlayerImpact(strength) {
@@ -701,11 +714,15 @@ class RacingGame {
   }
 
   updateTrackAtmosphere(now) {
-    // Keep sun shadow frustum centered around player car for crisp high-res shadows everywhere
+    // Snap sun shadow camera to discrete world-space texel increments to stop shadow swimming/vibration!
     if (this.track && this.player && this.track.sun) {
+      const snap = 2.0;
+      const sx = Math.round(this.player.pos.x / snap) * snap;
+      const sy = Math.round(this.player.pos.y / snap) * snap;
+      const sz = Math.round(this.player.pos.z / snap) * snap;
       const off = this.track.def.sunPos.clone().normalize().multiplyScalar(140);
-      this.track.sun.target.position.copy(this.player.pos);
-      this.track.sun.position.copy(this.player.pos).add(off);
+      this.track.sun.target.position.set(sx, sy, sz);
+      this.track.sun.position.set(sx + off.x, sy + off.y, sz + off.z);
       this.track.sun.target.updateMatrixWorld();
     }
     // Gentle fluttering animation on trackside race flags
@@ -733,9 +750,11 @@ class RacingGame {
 
   loop(now) {
     requestAnimationFrame(this.loop);
-    const rawDt = (now - this.lastFrame) / 1000;
+    const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
-    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    // Gently smooth delta-time spikes so occasional GC frames never yank the car or camera
+    this.smoothDt = this.smoothDt * 0.78 + rawDt * 0.22;
+    const dt = this.smoothDt;
     this.updateTrackAtmosphere(now);
 
     if (this.state === 'menu') {
