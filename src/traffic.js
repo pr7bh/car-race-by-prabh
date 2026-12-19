@@ -229,19 +229,20 @@ export function createTrafficMesh(type, colorHex, { nightMode = false } = {}) {
   const W = type.width;
   const L = type.length;
 
-  // Soft oval contact shadow
+  // Soft oval contact shadow raised cleanly above asphalt to eliminate Z-fighting flicker
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(W * 1.38, L * 1.22),
-    new THREE.MeshBasicMaterial({ map: sharedShadowTex, transparent: true, opacity: 0.78, depthWrite: false })
+    new THREE.MeshBasicMaterial({ map: sharedShadowTex, transparent: true, opacity: 0.72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.04;
+  shadow.position.y = 0.095;
+  shadow.renderOrder = 1;
   root.add(shadow);
 
-  // Sculpted beveled body + curved glass greenhouse
+  // Sculpted beveled body + curved glass greenhouse (contact shadow handles grounding cleanly!)
   const hull = new THREE.Mesh(geos.bodyGeo, paintMat);
-  hull.castShadow = true;
-  hull.receiveShadow = true;
+  hull.castShadow = false;
+  hull.receiveShadow = false;
   const glass = new THREE.Mesh(geos.glassGeo, glassMat);
   body.add(hull, glass);
 
@@ -317,7 +318,8 @@ export function createTrafficMesh(type, colorHex, { nightMode = false } = {}) {
         blending: THREE.AdditiveBlending,
       })
     );
-    beam.position.set(0, 0.1, L * 0.5 + 7.0);
+    beam.position.set(0, 0.17, L * 0.5 + 7.0);
+    beam.renderOrder = 3;
     body.add(beam);
   }
 

@@ -63,11 +63,9 @@ export function createRaceMarshal(accentHex = 0xff3b30) {
 
   const flagMesh = new THREE.Mesh(
     flagGeo,
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshBasicMaterial({
       map: checkerTex,
       side: THREE.DoubleSide,
-      roughness: 0.6,
-      metalness: 0.05,
     })
   );
   flagMesh.position.set(0.02, 2.02, 0);
@@ -183,7 +181,6 @@ export function createRaceMarshal(accentHex = 0xff3b30) {
       pos.setY(i, fy - Math.sin(t * 2.6 + fx) * 0.06 * pin * pin);
     }
     pos.needsUpdate = true;
-    flagGeo.computeVertexNormals();
   }
 
   return { root, update };

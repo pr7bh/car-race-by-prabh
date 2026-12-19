@@ -139,13 +139,14 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
   const body = new THREE.Group();
   root.add(body);
 
-  // Soft realistic oval contact shadow
+  // Soft realistic oval contact shadow (raised cleanly above asphalt y=0.04 to stop Z-fighting!)
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(2.95, 5.5),
-    new THREE.MeshBasicMaterial({ map: sharedShadowTex, transparent: true, opacity: 0.82, depthWrite: false })
+    new THREE.MeshBasicMaterial({ map: sharedShadowTex, transparent: true, opacity: 0.78, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.04;
+  shadow.position.y = 0.095;
+  shadow.renderOrder = 1;
   root.add(shadow);
 
   // Optional soft feathered night underglow (no hard rectangular edge!)
@@ -162,7 +163,8 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
       })
     );
     glow.rotation.x = -Math.PI / 2;
-    glow.position.y = 0.06;
+    glow.position.y = 0.11;
+    glow.renderOrder = 2;
     root.add(glow);
   }
 
@@ -202,8 +204,8 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
 
   car.traverse((child) => {
     if (!child.isMesh) return;
-    child.castShadow = true;
-    child.receiveShadow = true;
+    child.castShadow = false;
+    child.receiveShadow = false;
     const nm = (child.name || '').toLowerCase();
     if (nm === 'body') {
       child.material = bodyMat;
@@ -251,7 +253,8 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
       blending: THREE.AdditiveBlending,
     });
     const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.position.set(0, 0.11, 13.0);
+    beam.position.set(0, 0.17, 13.0);
+    beam.renderOrder = 3;
     body.add(beam);
 
     if (isPlayer) {
@@ -405,8 +408,8 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
 
   car.traverse((child) => {
     if (!child.isMesh) return;
-    child.castShadow = true;
-    child.receiveShadow = true;
+    child.castShadow = false;
+    child.receiveShadow = false;
     const nm = (child.name || '').toLowerCase();
     const matName = (child.material?.name || '').toLowerCase();
 
@@ -450,7 +453,8 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
         blending: THREE.AdditiveBlending,
       })
     );
-    beam.position.set(0, 0.11, 13.0);
+    beam.position.set(0, 0.17, 13.0);
+    beam.renderOrder = 3;
     body.add(beam);
 
     if (isPlayer) {
@@ -558,7 +562,8 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
     new THREE.MeshBasicMaterial({ map: sharedShadowTex, transparent: true, opacity: 0.78, depthWrite: false })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.045;
+  shadow.position.y = 0.095;
+  shadow.renderOrder = 1;
   root.add(shadow);
 
   // Subtle underbody neon on night circuit
@@ -574,7 +579,8 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
       })
     );
     glow.rotation.x = -Math.PI / 2;
-    glow.position.y = 0.075;
+    glow.position.y = 0.11;
+    glow.renderOrder = 2;
     root.add(glow);
   }
 
@@ -694,7 +700,8 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
       blending: THREE.AdditiveBlending,
     });
     const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.position.set(0, 0.11, 13.0);
+    beam.position.set(0, 0.17, 13.0);
+    beam.renderOrder = 3;
     body.add(beam);
 
     if (isPlayer) {

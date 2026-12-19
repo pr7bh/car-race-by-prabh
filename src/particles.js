@@ -240,7 +240,7 @@ export class EffectsManager {
   addSkid(x, y, z, yaw) {
     const m = this.skids[this.sCursor];
     this.sCursor = (this.sCursor + 1) % this.skids.length;
-    m.position.set(x, y + 0.065, z);
+    m.position.set(x, y + 0.075, z);
     m.rotation.y = yaw;
     m.visible = true;
   }

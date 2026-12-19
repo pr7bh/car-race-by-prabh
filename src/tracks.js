@@ -357,7 +357,7 @@ export function buildTrack(def) {
   sun.position.copy(def.sunPos);
   sun.castShadow = true;
   const isMobileShadow = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-  const sSize = isMobileShadow ? 1024 : 2048;
+  const sSize = isMobileShadow ? 512 : 1024;
   sun.shadow.mapSize.set(sSize, sSize);
   sun.shadow.camera.near = 10;
   sun.shadow.camera.far = 420;
@@ -490,8 +490,8 @@ export function buildTrack(def) {
   roadMesh.receiveShadow = true;
   group.add(roadMesh);
 
-  // Gravel/Asphalt Runoff Shoulder Ribbon
-  const shoulderGeo = makeRibbonGeometry(samples, -barrierOffset, barrierOffset, -0.02, 1, 0.08);
+  // Gravel/Asphalt Runoff Shoulder Ribbon (clean vertical separation stops Z-fighting!)
+  const shoulderGeo = makeRibbonGeometry(samples, -barrierOffset, barrierOffset, -0.05, 1, 0.08);
   const shoulderMat = new THREE.MeshStandardMaterial({
     color: def.theme === 'night' ? 0x1e2536 : def.theme === 'alpine' ? 0x6f7782 : 0xc7b48b,
     roughness: 0.95,
@@ -508,8 +508,8 @@ export function buildTrack(def) {
     emissive: def.theme === 'night' ? new THREE.Color(def.curbA) : new THREE.Color(0x000000),
     emissiveIntensity: def.theme === 'night' ? 0.35 : 0,
   });
-  const curbL = new THREE.Mesh(makeRibbonGeometry(samples, -roadHalf - 1.35, -roadHalf + 0.05, 0.075, 1, 0.11), curbMat);
-  const curbR = new THREE.Mesh(makeRibbonGeometry(samples, roadHalf - 0.05, roadHalf + 1.35, 0.075, 1, 0.11), curbMat);
+  const curbL = new THREE.Mesh(makeRibbonGeometry(samples, -roadHalf - 1.35, -roadHalf + 0.05, 0.125, 1, 0.11), curbMat);
+  const curbR = new THREE.Mesh(makeRibbonGeometry(samples, roadHalf - 0.05, roadHalf + 1.35, 0.125, 1, 0.11), curbMat);
   curbL.receiveShadow = true;
   curbR.receiveShadow = true;
   group.add(curbL, curbR);
@@ -546,7 +546,7 @@ export function buildTrack(def) {
     new THREE.MeshBasicMaterial({ map: createCheckerTexture(), polygonOffset: true, polygonOffsetFactor: -2 })
   );
   checker.position.copy(s0.point);
-  checker.position.y += 0.09;
+  checker.position.y += 0.145;
   checker.rotation.order = 'YXZ';
   const startYaw = Math.atan2(s0.tangent.x, s0.tangent.z);
   checker.rotation.y = startYaw;
@@ -611,7 +611,7 @@ export function buildTrack(def) {
     const gs = samples[gi];
     const box = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 0.35), gridMat);
     box.position.copy(gs.point).addScaledVector(gs.right, col * 3.8);
-    box.position.y += 0.08;
+    box.position.y += 0.135;
     box.rotation.order = 'YXZ';
     box.rotation.y = Math.atan2(gs.tangent.x, gs.tangent.z);
     box.rotation.x = -Math.PI / 2;
@@ -890,7 +890,7 @@ export function buildTrack(def) {
   // Real 3D falling rain streak field centered dynamically around player camera on Rainy Tokyo
   let rain = null;
   if (def.rainy) {
-    const DROP_COUNT = 900;
+    const DROP_COUNT = 460;
     const positions = new Float32Array(DROP_COUNT * 2 * 3);
     for (let i = 0; i < DROP_COUNT; i++) {
       const rx = (Math.random() - 0.5) * 90;
@@ -954,7 +954,7 @@ export function buildTrack(def) {
   const windowTexA = def.theme === 'night' ? createBuildingWindowTexture('#00f0ff') : null;
   const windowTexB = def.theme === 'night' ? createBuildingWindowTexture('#ff2fa8') : null;
 
-  const propTarget = def.theme === 'night' ? 110 : 210;
+  const propTarget = def.theme === 'night' ? 80 : 145;
   let placed = 0;
   let attempts = 0;
   while (placed < propTarget && attempts < 1600) {
