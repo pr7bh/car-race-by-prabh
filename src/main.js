@@ -3,7 +3,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { loadHDRI, preloadAllCars } from './assets.js';
+import { getCarTemplate, loadHDRI, preloadAllCars } from './assets.js';
 import { SoundEngine } from './audio.js';
 import { AI_COLORS, CAR_SPECS, createCarMesh } from './cars.js';
 import { formatTime, HudController, ordinal } from './hud.js';
@@ -122,8 +122,8 @@ class RacingGame {
     this.bindEvents();
     this.loadTrackAndCars(true);
 
-    // Stream in all 3 distinct real supercar GLBs (Ferrari 458, Porsche 911, Hypercar Concept)
-    preloadAllCars().then(() => {
+    // Stream in all 3 distinct real supercar GLBs & upgrade each racer as soon as its exact model arrives
+    preloadAllCars(() => {
       this.upgradeRacersToGLB();
     });
 
@@ -139,6 +139,7 @@ class RacingGame {
     const underglow = def.theme === 'night';
     this.racers.forEach((r) => {
       if (r.mesh.isFerrari && r.mesh.modelId === r.spec.id) return;
+      if (!getCarTemplate(r.spec.id)) return;
       const newMesh = createCarMesh(r.color, r.stripe, {
         carId: r.spec.id,
         addHeadlightBeam: addBeam,

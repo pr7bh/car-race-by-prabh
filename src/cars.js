@@ -305,6 +305,7 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
     wheels,
     frontPivots,
     isFerrari: true,
+    modelId: 'viper',
   };
 }
 

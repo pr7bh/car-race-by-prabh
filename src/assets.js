@@ -46,12 +46,20 @@ export function preloadCarModel(carId) {
   return cache.carPromises[carId];
 }
 
-export function preloadAllCars() {
-  return Promise.all(Object.keys(CAR_GLB_URLS).map((id) => preloadCarModel(id)));
+// Strictly return ONLY the exact requested car GLB (never cross-fallback a different model with a different axis!)
+export function getCarTemplate(carId) {
+  return cache.cars[carId] || null;
 }
 
-export function getCarTemplate(carId) {
-  return cache.cars[carId] || cache.cars.viper || null;
+export function preloadAllCars(onEachLoaded = null) {
+  return Promise.all(
+    Object.keys(CAR_GLB_URLS).map((id) =>
+      preloadCarModel(id).then((scene) => {
+        if (scene && onEachLoaded) onEachLoaded(id, scene);
+        return scene;
+      })
+    )
+  );
 }
 
 export function preloadFerrari() {
