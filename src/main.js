@@ -3,7 +3,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { loadHDRI, preloadFerrari } from './assets.js';
+import { loadHDRI, preloadAllCars } from './assets.js';
 import { SoundEngine } from './audio.js';
 import { AI_COLORS, CAR_SPECS, createCarMesh } from './cars.js';
 import { formatTime, HudController, ordinal } from './hud.js';
@@ -19,21 +19,23 @@ import { createEnvTexture } from './textures.js';
 import { resolveTrafficInteractions, spawnTraffic, stepTraffic } from './traffic.js';
 
 const STORAGE_KEY = 'apex_gt_records_v1';
+const BOARD_KEY = 'apex_gt_leaderboard_v1';
 const DIFF_MULT = { easy: 0.84, normal: 0.96, hard: 1.06 };
 const CAM_MODES = ['chase', 'far', 'hood'];
+const REPLAY_CAMS = ['HELI CAM', 'LOW WHEEL', 'CHASE CAM', 'APEX TV'];
 
-// Load/Save best race times
+// Load/Save best race times & Top-5 leaderboard
 function loadRecords() {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {};
-  } catch {
-    return {};
-  }
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; } catch { return {}; }
 }
 function saveRecords(records) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
-  } catch {}
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(records)); } catch {}
+}
+function loadLeaderboard() {
+  try { return JSON.parse(localStorage.getItem(BOARD_KEY)) || {}; } catch { return {}; }
+}
+function saveLeaderboard(board) {
+  try { localStorage.setItem(BOARD_KEY, JSON.stringify(board)); } catch {}
 }
 
 class RacingGame {
@@ -72,6 +74,11 @@ class RacingGame {
     this.effects = new EffectsManager(this.scene);
     this.hud = new HudController();
     this.records = loadRecords();
+    this.leaderboard = loadLeaderboard();
+    this.replayFrames = [];
+    this.replaySampleAccum = 0;
+    this.replayTime = 0;
+    this.replayCamIdx = 0;
 
     // Game selections
     this.selectedTrackIdx = 0;
@@ -115,10 +122,9 @@ class RacingGame {
     this.bindEvents();
     this.loadTrackAndCars(true);
 
-    // Stream in the real Ferrari 458 Italia GLB immediately & upgrade cars live when ready
-    preloadFerrari().then((template) => {
-      if (!template) return;
-      this.upgradeRacersToFerrari();
+    // Stream in all 3 distinct real supercar GLBs (Ferrari 458, Porsche 911, Hypercar Concept)
+    preloadAllCars().then(() => {
+      this.upgradeRacersToGLB();
     });
 
     this.lastFrame = performance.now();
@@ -126,14 +132,15 @@ class RacingGame {
     requestAnimationFrame(this.loop);
   }
 
-  upgradeRacersToFerrari() {
+  upgradeRacersToGLB() {
     if (!this.track || !this.racers.length) return;
     const def = this.track.def;
     const addBeam = def.theme === 'night';
     const underglow = def.theme === 'night';
     this.racers.forEach((r) => {
-      if (r.mesh.isFerrari) return;
+      if (r.mesh.isFerrari && r.mesh.modelId === r.spec.id) return;
       const newMesh = createCarMesh(r.color, r.stripe, {
+        carId: r.spec.id,
         addHeadlightBeam: addBeam,
         underglow,
         isPlayer: r.isPlayer,
@@ -144,6 +151,44 @@ class RacingGame {
       this.scene.add(newMesh.root);
       r.mesh = newMesh;
     });
+  }
+
+  renderLeaderboardInto(elId, key) {
+    const el = document.getElementById(elId);
+    if (!el) return;
+    const entries = this.leaderboard[key] || [];
+    if (!entries.length) {
+      el.innerHTML = '<div class="lb-empty">No times recorded yet — set the first record!</div>';
+      return;
+    }
+    el.innerHTML = entries
+      .map((e, i) => `
+        <div class="res-row ${i === 0 ? 'player' : ''}">
+          <div class="res-left">
+            <span>${ordinal(i + 1)}</span>
+            <span>${e.car}</span>
+            <span style="color:var(--muted);font-size:11px">• ${e.topSpeed} km/h</span>
+          </div>
+          <span class="res-time">${formatTime(e.time)}</span>
+        </div>`)
+      .join('');
+  }
+
+  startReplay() {
+    if (!this.replayFrames.length) return;
+    this.state = 'replay';
+    this.replayTime = 0;
+    this.replayCamIdx = 0;
+    this.finishOverlay.classList.add('hidden');
+    document.getElementById('replay-overlay').classList.remove('hidden');
+    document.getElementById('replay-cam-label').textContent = REPLAY_CAMS[0];
+    this.audio.updateEngine({ active: false, speedRatio: 0, rpm: 0, throttle: 0, driftIntensity: 0, boosting: false, onCurb: false });
+  }
+
+  exitReplay() {
+    this.state = 'finished';
+    document.getElementById('replay-overlay').classList.add('hidden');
+    this.finishOverlay.classList.remove('hidden');
   }
 
   applyTrackHDRI(def) {
@@ -301,6 +346,17 @@ class RacingGame {
       this.startRace();
     });
     document.getElementById('btn-menu').addEventListener('click', () => this.returnToMenu());
+    document.getElementById('btn-replay').addEventListener('click', () => this.startReplay());
+    document.getElementById('btn-exit-replay').addEventListener('click', () => this.exitReplay());
+    document.getElementById('btn-open-board').addEventListener('click', () => {
+      const def = TRACK_DEFS[this.selectedTrackIdx];
+      document.getElementById('board-track-label').textContent = `${def.name.toUpperCase()} • ${this.totalLaps} LAPS`;
+      this.renderLeaderboardInto('menu-leaderboard', this.recordKey());
+      document.getElementById('board-overlay').classList.remove('hidden');
+    });
+    document.getElementById('btn-close-board').addEventListener('click', () => {
+      document.getElementById('board-overlay').classList.add('hidden');
+    });
 
     // Bulletproof mobile anti-zoom & pull-to-refresh guards (iOS Safari + Android Chrome)
     let lastTapTime = 0;
@@ -446,6 +502,7 @@ class RacingGame {
     this.racers = lineup.map((item) => {
       const slot = this.track.getStartSlot(item.slotIdx);
       const mesh = createCarMesh(item.color, item.stripe, {
+        carId: item.spec.id,
         addHeadlightBeam: addBeam,
         underglow,
         isPlayer: item.isPlayer,
@@ -494,9 +551,13 @@ class RacingGame {
     this.loadTrackAndCars(false);
 
     this.raceTime = 0;
+    this.replayFrames = [];
+    this.replaySampleAccum = 0;
+    this.celebrating = false;
     this.countdownTimer = 3.2;
     this.lastCountdownStep = 4;
     this.state = 'countdown';
+    document.getElementById('replay-overlay').classList.add('hidden');
 
     this.menuOverlay.classList.add('hidden');
     this.pauseOverlay.classList.add('hidden');
@@ -604,6 +665,22 @@ class RacingGame {
       this.records[key] = totalTime;
       saveRecords(this.records);
     }
+
+    // Record run into persistent Top-5 track leaderboard
+    const list = this.leaderboard[key] || [];
+    list.push({
+      time: totalTime,
+      car: this.player.spec.name,
+      topSpeed: this.player.topSpeedReached,
+      drift: this.player.driftScore,
+    });
+    list.sort((a, b) => a.time - b.time);
+    this.leaderboard[key] = list.slice(0, 5);
+    saveLeaderboard(this.leaderboard);
+    const lbWrap = document.getElementById('res-leaderboard-wrap');
+    lbWrap.classList.remove('hidden');
+    this.renderLeaderboardInto('res-leaderboard', key);
+    document.getElementById('btn-replay').classList.toggle('hidden', this.replayFrames.length < 4);
 
     const isWin = this.player.rank === 1;
     this.celebrating = isWin;
@@ -799,6 +876,20 @@ class RacingGame {
       const blink = Math.sin(now * 0.005) > 0.25 ? 0xff2828 : 0x3b0808;
       this.track.beacons.forEach((m) => m.color.setHex(blink));
     }
+    // Live falling 3D rain streaks following camera on Rainy Tokyo Highway
+    if (this.track && this.track.rain) {
+      const rain = this.track.rain;
+      rain.position.set(this.camera.position.x, this.camera.position.y - 12, this.camera.position.z);
+      const pos = rain.geometry.attributes.position;
+      const fall = 58 * dt;
+      for (let i = 0; i < pos.count; i += 2) {
+        let y0 = pos.getY(i) - fall;
+        if (y0 < -6) y0 += 44;
+        pos.setY(i, y0);
+        pos.setY(i + 1, y0 - 2.6);
+      }
+      pos.needsUpdate = true;
+    }
   }
 
   loop(now) {
@@ -898,6 +989,11 @@ class RacingGame {
           true
         );
 
+        if (r.isPlayer && r.lastMiniTurbo) {
+          const labels = { 1: 'MINI TURBO!', 2: 'SUPER TURBO!', 3: 'ULTRA TURBO!' };
+          this.hud.showBanner(labels[r.lastMiniTurbo], 'boost', 950);
+          this.audio.playShiftBrap();
+        }
         if (r.isPlayer && crossedLap) {
           const isFinal = r.lap === this.totalLaps;
           this.audio.playLapChime(isFinal);
@@ -932,6 +1028,19 @@ class RacingGame {
       this.effects.update(dt, this.camera);
 
       const { rpm, speedRatio } = this.hud.update(this.player, this.racers, this.raceTime, this.traffic);
+
+      // Record replay keyframes at ~15 Hz for cinematic TV finish replay!
+      this.replaySampleAccum += dt;
+      if (this.replaySampleAccum >= 0.066 && this.replayFrames.length < 1800) {
+        this.replaySampleAccum = 0;
+        this.replayFrames.push({
+          t: this.raceTime,
+          racers: this.racers.map((r) => ({
+            x: r.pos.x, y: r.pos.y, z: r.pos.z,
+            yaw: r.yaw, roll: r.roll, pitch: r.pitch, boost: r.boosting,
+          })),
+        });
+      }
       this.audio.updateEngine({
         active: true,
         speedRatio,
@@ -971,6 +1080,68 @@ class RacingGame {
       }
       this.effects.update(dt, this.camera);
       this.updateCamera(dt);
+      this.renderScene();
+      return;
+    }
+
+    if (this.state === 'replay') {
+      const frames = this.replayFrames;
+      if (frames.length < 2) { this.exitReplay(); return; }
+      const totalDur = frames[frames.length - 1].t || 1;
+      this.replayTime = (this.replayTime + dt) % totalDur;
+      document.getElementById('replay-progress').style.width = `${(this.replayTime / totalDur) * 100}%`;
+
+      // Find surrounding keyframes & smoothly interpolate positions
+      let idx = 0;
+      while (idx < frames.length - 2 && frames[idx + 1].t < this.replayTime) idx++;
+      const f0 = frames[idx];
+      const f1 = frames[idx + 1];
+      const span = Math.max(0.001, f1.t - f0.t);
+      const a = THREE.MathUtils.clamp((this.replayTime - f0.t) / span, 0, 1);
+
+      this.racers.forEach((r, ri) => {
+        const s0 = f0.racers[ri];
+        const s1 = f1.racers[ri];
+        if (!s0 || !s1) return;
+        const x = THREE.MathUtils.lerp(s0.x, s1.x, a);
+        const y = THREE.MathUtils.lerp(s0.y, s1.y, a);
+        const z = THREE.MathUtils.lerp(s0.z, s1.z, a);
+        let dy = s1.yaw - s0.yaw;
+        while (dy > Math.PI) dy -= Math.PI * 2;
+        while (dy < -Math.PI) dy += Math.PI * 2;
+        const yaw = s0.yaw + dy * a;
+        r.pos.set(x, y, z);
+        r.yaw = yaw;
+        r.mesh.root.position.set(x, y, z);
+        r.mesh.root.rotation.y = yaw;
+        r.mesh.body.rotation.z = THREE.MathUtils.lerp(s0.roll, s1.roll, a);
+        r.mesh.body.rotation.x = THREE.MathUtils.lerp(s0.pitch, s1.pitch, a);
+        r.mesh.flameL.visible = s0.boost;
+        r.mesh.flameR.visible = s0.boost;
+      });
+
+      // Cycle cinematic TV broadcast camera angles every 3.2s!
+      const camIdx = Math.floor(this.replayTime / 3.2) % REPLAY_CAMS.length;
+      if (camIdx !== this.replayCamIdx) {
+        this.replayCamIdx = camIdx;
+        document.getElementById('replay-cam-label').textContent = REPLAY_CAMS[camIdx];
+      }
+      const p = this.player;
+      const fx = Math.sin(p.yaw);
+      const fz = Math.cos(p.yaw);
+      const rx = -fz;
+      const rz = fx;
+      let targetPos;
+      if (camIdx === 0) targetPos = new THREE.Vector3(p.pos.x + rx * 14 + fx * 6, p.pos.y + 11.5, p.pos.z + rz * 14 + fz * 6); // HELI
+      else if (camIdx === 1) targetPos = new THREE.Vector3(p.pos.x + rx * 3.8 - fx * 3.2, p.pos.y + 1.05, p.pos.z + rz * 3.8 - fz * 3.2); // LOW WHEEL
+      else if (camIdx === 2) targetPos = new THREE.Vector3(p.pos.x - fx * 9.5, p.pos.y + 3.6, p.pos.z - fz * 9.5); // CHASE
+      else targetPos = new THREE.Vector3(p.pos.x + fx * 15 - rx * 8, p.pos.y + 3.2, p.pos.z + fz * 15 - rz * 8); // APEX TV
+      const damp = 1 - Math.exp(-5.5 * dt);
+      this.camPos.lerp(targetPos, damp);
+      this.camLook.lerp(new THREE.Vector3(p.pos.x, p.pos.y + 1.1, p.pos.z), 1 - Math.exp(-9 * dt));
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLook);
+      this.effects.update(dt, this.camera);
       this.renderScene();
     }
   }

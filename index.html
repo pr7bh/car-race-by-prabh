@@ -73,6 +73,7 @@
               </div>
             </div>
             <div class="best-badge" id="menu-best-time">BEST: --:--.--</div>
+            <button id="btn-open-board" class="pill" style="margin-left:auto">TOP 5</button>
           </div>
 
           <button id="start-btn" class="cta-btn">
@@ -227,12 +228,38 @@
         </div>
         <div id="new-record-badge" class="record-badge hidden">NEW TRACK RECORD!</div>
         <div class="standings-table" id="res-standings"></div>
+        <div class="leaderboard-wrap hidden" id="res-leaderboard-wrap">
+          <div class="panel-label" style="margin-bottom:6px">TRACK LEADERBOARD (TOP 5)</div>
+          <div class="standings-table" id="res-leaderboard" style="margin-bottom:12px"></div>
+        </div>
         <div class="modal-actions row">
           <button id="btn-retry" class="cta-btn">RACE AGAIN</button>
+          <button id="btn-replay" class="sec-btn">REPLAY</button>
           <button id="btn-next-track" class="sec-btn">NEXT CIRCUIT</button>
           <button id="btn-menu" class="sec-btn ghost">MENU</button>
         </div>
       </div>
+    </div>
+
+    <!-- LEADERBOARD MODAL (from Menu) -->
+    <div id="board-overlay" class="overlay hidden">
+      <div class="modal-card results-card">
+        <div class="panel-label" id="board-track-label">SUNCOAST GP • TOP 5</div>
+        <h2 class="modal-title" style="font-size:36px">LEADERBOARD</h2>
+        <div class="standings-table" id="menu-leaderboard"></div>
+        <div class="modal-actions row">
+          <button id="btn-close-board" class="sec-btn">CLOSE</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- CINEMATIC REPLAY BAR -->
+    <div id="replay-overlay" class="replay-bar hidden">
+      <span class="replay-dot"></span>
+      <span class="replay-label">REPLAY</span>
+      <span class="replay-cam-label" id="replay-cam-label">HELI CAM</span>
+      <div class="replay-track"><div id="replay-progress" class="replay-fill"></div></div>
+      <button id="btn-exit-replay" class="icon-btn">EXIT</button>
     </div>
 
     <script type="module" src="/src/main.js"></script>

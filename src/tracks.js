@@ -141,6 +141,49 @@ export const TRACK_DEFS = [
       [0, 0, 75],
     ],
   },
+  {
+    id: 'tokyo',
+    name: 'Rainy Tokyo',
+    tag: 'WET EXPRESSWAY',
+    lengthLabel: '2.2 KM',
+    accent: '#ff2f8f',
+    theme: 'night',
+    rainy: true,
+    roadWidth: 18.5,
+    shoulderWidth: 4.0,
+    skyTop: '#050814',
+    skyHorizon: '#2a1c42',
+    skyBottom: '#0b0e1e',
+    fogColor: '#1a1e38',
+    fogDensity: 0.0024,
+    sunPos: new THREE.Vector3(-120, 140, 180),
+    sunColor: '#ff70a6',
+    hemiSky: 0x4b5c9e,
+    hemiGround: 0x151828,
+    ambientInt: 0.56,
+    sunInt: 0.95,
+    groundBase: '#121520',
+    groundAlt: '#1e2438',
+    groundGrid: 'rgba(255,47,143,0.12)',
+    curbA: '#ff2f8f',
+    curbB: '#ffffff',
+    waterY: -3.5,
+    waterColor: '#091529',
+    points: [
+      [0, 0, 0],
+      [0, 0, -130],
+      [-20, 2, -230],
+      [75, 5, -275],
+      [190, 4, -245],
+      [255, 2, -165],
+      [235, 0, -65],
+      [155, 3, -10],
+      [215, 6, 85],
+      [175, 4, 175],
+      [70, 1, 195],
+      [-5, 0, 115],
+    ],
+  },
 ];
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
@@ -437,11 +480,11 @@ export function buildTrack(def) {
   const roadMat = new THREE.MeshStandardMaterial({
     map: asphaltPBR.map,
     normalMap: realAsphalt.normalMap,
-    normalScale: new THREE.Vector2(1.15, 1.15),
+    normalScale: new THREE.Vector2(def.rainy ? 0.65 : 1.15, def.rainy ? 0.65 : 1.15),
     roughnessMap: realAsphalt.roughnessMap,
-    roughness: def.theme === 'night' ? 0.56 : 0.88,
-    metalness: def.theme === 'night' ? 0.24 : 0.06,
-    envMapIntensity: def.theme === 'night' ? 1.45 : 0.85,
+    roughness: def.rainy ? 0.24 : def.theme === 'night' ? 0.56 : 0.88,
+    metalness: def.rainy ? 0.42 : def.theme === 'night' ? 0.24 : 0.06,
+    envMapIntensity: def.rainy ? 2.1 : def.theme === 'night' ? 1.45 : 0.85,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
@@ -816,6 +859,64 @@ export function buildTrack(def) {
   // Blinking aviation beacons on Neon Harbor skyscrapers
   const beacons = [];
 
+  // Overhead Japanese green/white expressway sign gantries on Rainy Tokyo
+  if (def.rainy) {
+    const signLabels = [
+      ['SHUTO C1', 'WANGAN LINE  ▶', '#0b5d36', '#e8fff2'],
+      ['TOKYO BAY', 'RAINBOW EXIT  ▲', '#0b5d36', '#e8fff2'],
+      ['SHIBUYA', 'EXPRESS 300M  ▶', '#0b5d36', '#ffd24d'],
+    ];
+    for (let k = 0; k < 3; k++) {
+      const si = Math.floor(((k + 1) / 4) * SAMPLE_COUNT) % SAMPLE_COUNT;
+      const ss = samples[si];
+      const hg = new THREE.Group();
+      hg.position.copy(ss.point);
+      hg.rotation.y = Math.atan2(ss.tangent.x, ss.tangent.z);
+      const pL = new THREE.Mesh(new THREE.BoxGeometry(0.9, 8.6, 0.9), pillarMat);
+      pL.position.set(-barrierOffset + 0.5, 4.3, 0);
+      const pR = pL.clone();
+      pR.position.x = barrierOffset - 0.5;
+      const [t, sub, bg, ac] = signLabels[k];
+      const board = new THREE.Mesh(
+        new THREE.BoxGeometry(barrierOffset * 1.5, 2.8, 0.5),
+        new THREE.MeshBasicMaterial({ map: createBillboardTexture(t, sub, bg, ac) })
+      );
+      board.position.set(0, 7.6, 0);
+      hg.add(pL, pR, board);
+      group.add(hg);
+    }
+  }
+
+  // Real 3D falling rain streak field centered dynamically around player camera on Rainy Tokyo
+  let rain = null;
+  if (def.rainy) {
+    const DROP_COUNT = 900;
+    const positions = new Float32Array(DROP_COUNT * 2 * 3);
+    for (let i = 0; i < DROP_COUNT; i++) {
+      const rx = (Math.random() - 0.5) * 90;
+      const ry = Math.random() * 44;
+      const rz = (Math.random() - 0.5) * 90;
+      const vi = i * 6;
+      positions[vi] = rx;
+      positions[vi + 1] = ry;
+      positions[vi + 2] = rz;
+      positions[vi + 3] = rx - 0.28;
+      positions[vi + 4] = ry - 2.6;
+      positions[vi + 5] = rz - 0.2;
+    }
+    const rGeo = new THREE.BufferGeometry();
+    rGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const rMat = new THREE.LineBasicMaterial({
+      color: 0xc2dfff,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+    });
+    rain = new THREE.LineSegments(rGeo, rMat);
+    rain.frustumCulled = false;
+    group.add(rain);
+  }
+
   // Distant realistic snow-capped mountain ring on Alpine Hairpins (real rock + snow PBR!)
   const rockPBR = def.theme === 'alpine' ? getPBRSet('rock', 3, 3) : null;
   const snowPBR = def.theme === 'alpine' ? getPBRSet('snow', 2, 2) : null;
@@ -1063,6 +1164,7 @@ export function buildTrack(def) {
     flags,
     marshal,
     waterBump,
+    rain,
     clouds: sky.userData.clouds || null,
     beacons,
     query,

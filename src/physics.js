@@ -37,6 +37,9 @@ export function createRacerState({ id, name, isPlayer, spec, color, stripe, slot
     driftIntensity: 0,
     driftCombo: 0,
     driftScore: 0,
+    driftHoldTime: 0,
+    driftTier: 0, // 0=none, 1=MINI, 2=SUPER, 3=ULTRA
+    lastMiniTurbo: null,
     nitro: 50,         // start with half tank so players can feel boost right away
     boosting: false,
     boostTimer: 0,
@@ -222,19 +225,31 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
   const headingDot = nfx * q.tangent.x + nfz * q.tangent.z;
   racer.wrongWay = isActiveRace && racer.forwardSpeed > 4 && headingDot < -0.35;
 
-  // Drift state & Nitro charging
+  // Drift state, Mini-Turbo charge tiers & Nitro charging
   const slip = Math.abs(lat);
-  const driftInt = THREE.MathUtils.clamp((slip - 1.8) / 10, 0, 1);
+  const driftInt = THREE.MathUtils.clamp((slip - 1.7) / 9.5, 0, 1);
   racer.driftIntensity = driftInt;
+  const wasDrifting = racer.drifting;
   racer.drifting = driftInt > 0.12 && racer.speed > 14 && !racer.offRoad;
+  racer.lastMiniTurbo = null;
 
   if (racer.drifting) {
-    const pts = Math.round((45 + driftInt * 90) * dt * (racer.isPlayer ? 1 : 0.4));
+    racer.driftHoldTime += dt;
+    racer.driftTier = racer.driftHoldTime > 1.85 ? 3 : racer.driftHoldTime > 1.05 ? 2 : racer.driftHoldTime > 0.45 ? 1 : 0;
+    const pts = Math.round((48 + driftInt * 95) * dt * (racer.isPlayer ? 1 : 0.4));
     racer.driftCombo += pts;
     racer.driftScore += pts;
-    racer.nitro = Math.min(100, racer.nitro + (16 + driftInt * 20) * dt);
-  } else if (racer.driftCombo > 0) {
-    racer.driftCombo = 0;
+    racer.nitro = Math.min(100, racer.nitro + (18 + driftInt * 22) * dt);
+  } else {
+    // Releasing a charged drift fires an exhilarating automatic Mini-Turbo exit surge!
+    if (wasDrifting && racer.driftTier > 0 && !racer.offRoad) {
+      const dur = racer.driftTier === 3 ? 1.35 : racer.driftTier === 2 ? 0.90 : 0.52;
+      racer.boostTimer = Math.max(racer.boostTimer, dur);
+      racer.lastMiniTurbo = racer.driftTier;
+    }
+    racer.driftHoldTime = 0;
+    racer.driftTier = 0;
+    if (racer.driftCombo > 0) racer.driftCombo = 0;
   }
 
   // Passive slight nitro regen while driving cleanly at high speed
@@ -242,27 +257,29 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
     racer.nitro = Math.min(100, racer.nitro + 1.4 * dt);
   }
 
-  // Emit drift smoke / gravel dust / skid marks
+  // Emit drift smoke / tire rain spray / gravel dust / skid marks
   if (effects) {
     const rearX = racer.pos.x - nfx * 1.38;
     const rearZ = racer.pos.z - nfz * 1.38;
-    if (racer.drifting || (racer.offRoad && racer.speed > 12)) {
+    const isRainSpray = track.def?.rainy && racer.speed > 20 && !racer.offRoad;
+    if (racer.drifting || isRainSpray || (racer.offRoad && racer.speed > 12)) {
       racer.smokeAccum += dt;
-      if (racer.smokeAccum >= 0.045) {
+      if (racer.smokeAccum >= (isRainSpray && !racer.drifting ? 0.08 : 0.045)) {
         racer.smokeAccum = 0;
+        const driftColor = racer.driftTier === 3 ? 0xffe47a : racer.driftTier === 2 ? 0x5eeeff : 0xeef3f8;
         for (const side of [-1, 1]) {
           effects.emit({
             x: rearX + nrx * side * 0.95,
             y: racer.pos.y + 0.25,
             z: rearZ + nrz * side * 0.95,
             vx: (Math.random() - 0.5) * 1.6,
-            vy: 1.4 + Math.random() * 1.4,
+            vy: isRainSpray ? 2.1 + Math.random() * 1.6 : 1.4 + Math.random() * 1.4,
             vz: (Math.random() - 0.5) * 1.6,
-            color: racer.offRoad ? 0xc2ab82 : 0xeef3f8,
+            color: racer.offRoad ? 0xc2ab82 : isRainSpray && !racer.drifting ? 0xbddcff : driftColor,
             sizeStart: 0.55,
-            sizeEnd: racer.offRoad ? 2.5 : 2.1,
-            life: 0.5,
-            opacity: racer.offRoad ? 0.4 : 0.36,
+            sizeEnd: racer.offRoad ? 2.5 : isRainSpray ? 2.8 : 2.1,
+            life: isRainSpray && !racer.drifting ? 0.36 : 0.5,
+            opacity: racer.offRoad ? 0.4 : isRainSpray && !racer.drifting ? 0.28 : 0.38,
           });
         }
       }

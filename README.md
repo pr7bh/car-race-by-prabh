@@ -29,4 +29,6 @@ Deployed at [car-race-by-prabh.vercel.app](https://car-race-by-prabh.vercel.app)
 ## Credits
 - **Blonde Woman In Jeans** 3D model by [Grauwolf](https://sketchfab.com/Grauwolf) ([source](https://sketchfab.com/3d-models/blonde-woman-in-jeans-cf9c809c57b74bc8a2a32c0c2e2a8d8d)), licensed under [CC-BY-4.0](http://creativecommons.org/licenses/by/4.0/) (simplified & Draco-compressed for real-time web use).
 - **Ferrari 458 Italia** model from [Three.js examples](https://github.com/mrdoob/three.js).
+- **Porsche 911** model from [ASouthernCat/Porsche911-carshow-threejs](https://github.com/ASouthernCat/Porsche911-carshow-threejs).
+- **CarConcept** hypercar model from [KhronosGroup/glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets).
 - HDRIs & PBR textures from [Poly Haven](https://polyhaven.com) (CC0).

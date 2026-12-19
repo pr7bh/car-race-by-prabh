@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getFerrariTemplate } from './assets.js';
+import { getCarTemplate } from './assets.js';
 import {
   createCarbonTexture,
   createContactShadowTexture,
@@ -308,10 +308,181 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
   };
 }
 
+export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId, { addHeadlightBeam = false, underglow = false, isPlayer = false } = {}) {
+  if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
+  if (!sharedHeadlightTex) sharedHeadlightTex = createHeadlightConeTexture();
+  if (!sharedUnderglowTex) sharedUnderglowTex = createUnderglowTexture();
+
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
+
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.95, 5.5),
+    new THREE.MeshBasicMaterial({ map: sharedShadowTex, transparent: true, opacity: 0.82, depthWrite: false })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.04;
+  root.add(shadow);
+
+  if (underglow) {
+    const glow = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.65, 5.2),
+      new THREE.MeshBasicMaterial({
+        map: sharedUnderglowTex,
+        color: stripeHex === 0x151820 ? colorHex : stripeHex,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    glow.rotation.x = -Math.PI / 2;
+    glow.position.y = 0.06;
+    root.add(glow);
+  }
+
+  const car = template.clone(true);
+  car.rotation.y = Math.PI;
+  car.updateMatrixWorld(true);
+  const rawBox = new THREE.Box3().setFromObject(car);
+  const rawSize = new THREE.Vector3();
+  rawBox.getSize(rawSize);
+  const targetLen = 4.72;
+  const maxHoriz = Math.max(rawSize.x, rawSize.z, 0.01);
+  car.scale.setScalar(targetLen / maxHoriz);
+
+  car.updateMatrixWorld(true);
+  const normBox = new THREE.Box3().setFromObject(car);
+  const center = new THREE.Vector3();
+  normBox.getCenter(center);
+  car.position.x -= center.x;
+  car.position.z -= center.z;
+  car.position.y -= normBox.min.y;
+
+  const paintMat = new THREE.MeshPhysicalMaterial({
+    color: colorHex,
+    metalness: 0.86,
+    roughness: 0.14,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 1.65,
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x091321,
+    metalness: 0.9,
+    roughness: 0.04,
+    clearcoat: 1.0,
+    transparent: true,
+    opacity: 0.86,
+    envMapIntensity: 1.75,
+  });
+  const tailMat = new THREE.MeshBasicMaterial({ color: 0x991010 });
+
+  car.traverse((child) => {
+    if (!child.isMesh) return;
+    child.castShadow = true;
+    child.receiveShadow = true;
+    const nm = (child.name || '').toLowerCase();
+    const matName = (child.material?.name || '').toLowerCase();
+
+    if (carId === 'apex911') {
+      if (matName === 'paint' || matName === 'coat') {
+        child.material = paintMat;
+      } else if (matName === 'window' || matName === 'glass') {
+        child.material = glassMat;
+      }
+    } else if (carId === 'valkyrie') {
+      if (matName.startsWith('paint 1')) {
+        child.material = paintMat;
+      } else if (nm.includes('windshield')) {
+        child.material = glassMat;
+      } else if (nm.includes('taillight')) {
+        child.material = tailMat;
+      }
+    }
+  });
+
+  body.add(car);
+
+  // Subtle rear brake bar overlay for Porsche so braking flares clearly!
+  if (carId === 'apex911') {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.09, 0.08), tailMat);
+    bar.position.set(0, 0.82, -2.26);
+    body.add(bar);
+  }
+
+  if (addHeadlightBeam) {
+    const beamGeo = new THREE.PlaneGeometry(8.5, 22);
+    beamGeo.rotateX(-Math.PI / 2);
+    beamGeo.rotateY(Math.PI);
+    const beam = new THREE.Mesh(
+      beamGeo,
+      new THREE.MeshBasicMaterial({
+        map: sharedHeadlightTex,
+        transparent: true,
+        opacity: isPlayer ? 0.55 : 0.38,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    beam.position.set(0, 0.11, 13.0);
+    body.add(beam);
+
+    if (isPlayer) {
+      const spot = new THREE.SpotLight(0xf2f8ff, 65, 88, Math.PI / 4.6, 0.85, 1.25);
+      spot.position.set(0, 0.85, 2.25);
+      spot.target.position.set(0, 0.0, 30);
+      body.add(spot, spot.target);
+    }
+  }
+
+  const outerGeo = new THREE.ConeGeometry(0.18, 1.85, 10);
+  outerGeo.rotateX(-Math.PI / 2);
+  outerGeo.translate(0, 0, -0.92);
+  const innerGeo = new THREE.ConeGeometry(0.095, 1.2, 8);
+  innerGeo.rotateX(-Math.PI / 2);
+  innerGeo.translate(0, 0, -0.6);
+  const flameMat = new THREE.MeshBasicMaterial({
+    color: 0x00d8ff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: 0xe8fdff, transparent: true, opacity: 0.98, blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  const makeFlame = (x) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0.34, -2.38);
+    g.add(new THREE.Mesh(outerGeo, flameMat));
+    g.add(new THREE.Mesh(innerGeo, coreMat));
+    g.visible = false;
+    return g;
+  };
+  const flameL = makeFlame(-0.32);
+  const flameR = makeFlame(0.32);
+  body.add(flameL, flameR);
+
+  return {
+    root,
+    body,
+    tailMat,
+    flameL,
+    flameR,
+    flameMat,
+    wheels: [],
+    frontPivots: [],
+    isFerrari: true,
+    modelId: carId,
+  };
+}
+
 export function createCarMesh(colorHex, stripeHex, opts = {}) {
-  const ferrari = getFerrariTemplate();
-  if (ferrari) {
-    return createFerrariCarMesh(ferrari, colorHex, stripeHex, opts);
+  const carId = opts.carId || 'viper';
+  const tpl = getCarTemplate(carId);
+  if (tpl) {
+    if (carId === 'apex911' || carId === 'valkyrie') {
+      return createPorscheOrConceptMesh(tpl, colorHex, stripeHex, carId, opts);
+    }
+    return createFerrariCarMesh(tpl, colorHex, stripeHex, opts);
   }
   const { addHeadlightBeam = false, underglow = false, isPlayer = false } = opts;
   if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();

@@ -188,6 +188,10 @@ html, body {
   gap: 10px;
 }
 
+#track-selector {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .sel-card {
   position: relative;
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -947,6 +951,67 @@ kbd {
 .stat-box strong {
   font-family: var(--font-mono);
   font-size: 20px;
+}
+
+.replay-bar {
+  position: fixed;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(520px, calc(100% - 28px));
+  padding: 10px 14px;
+  border-radius: 99px;
+  background: rgba(8, 12, 20, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(12px);
+}
+
+.replay-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #ff2d20;
+  box-shadow: 0 0 12px #ff2d20;
+  animation: blink 0.65s infinite alternate;
+}
+
+.replay-label {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.18em;
+}
+
+.replay-cam-label {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--nitro);
+  letter-spacing: 0.12em;
+  min-width: 68px;
+}
+
+.replay-track {
+  flex: 1;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.replay-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #ff3b30, #ffc400);
+}
+
+.lb-empty {
+  padding: 14px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
 }
 
 .record-badge {

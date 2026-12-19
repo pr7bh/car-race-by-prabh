@@ -11,13 +11,56 @@ const gltfLoader = new GLTFLoader();
 gltfLoader.setDRACOLoader(dracoLoader);
 
 const cache = {
-  ferrari: null,
-  ferrariPromise: null,
+  cars: {},
+  carPromises: {},
   marshal: null,
   marshalPromise: null,
   hdri: {},
   pbr: {},
 };
+
+const CAR_GLB_URLS = {
+  viper: '/models/ferrari.glb',
+  apex911: '/models/porsche911.glb',
+  valkyrie: '/models/valkyrie.glb',
+};
+
+export function preloadCarModel(carId) {
+  if (cache.cars[carId]) return Promise.resolve(cache.cars[carId]);
+  if (cache.carPromises[carId]) return cache.carPromises[carId];
+  const url = CAR_GLB_URLS[carId] || CAR_GLB_URLS.viper;
+  cache.carPromises[carId] = new Promise((resolve) => {
+    gltfLoader.load(
+      url,
+      (gltf) => {
+        cache.cars[carId] = gltf.scene;
+        resolve(gltf.scene);
+      },
+      undefined,
+      (err) => {
+        console.warn(`Car GLB (${carId}) fallback:`, err);
+        resolve(null);
+      }
+    );
+  });
+  return cache.carPromises[carId];
+}
+
+export function preloadAllCars() {
+  return Promise.all(Object.keys(CAR_GLB_URLS).map((id) => preloadCarModel(id)));
+}
+
+export function getCarTemplate(carId) {
+  return cache.cars[carId] || cache.cars.viper || null;
+}
+
+export function preloadFerrari() {
+  return preloadCarModel('viper');
+}
+
+export function getFerrariTemplate() {
+  return getCarTemplate('viper');
+}
 
 export function preloadMarshal() {
   if (cache.marshal) return Promise.resolve(cache.marshal);
@@ -39,36 +82,13 @@ export function preloadMarshal() {
   return cache.marshalPromise;
 }
 
-export function preloadFerrari() {
-  if (cache.ferrari) return Promise.resolve(cache.ferrari);
-  if (cache.ferrariPromise) return cache.ferrariPromise;
-  cache.ferrariPromise = new Promise((resolve) => {
-    gltfLoader.load(
-      '/models/ferrari.glb',
-      (gltf) => {
-        cache.ferrari = gltf.scene;
-        resolve(gltf.scene);
-      },
-      undefined,
-      (err) => {
-        console.warn('Ferrari GLB fallback to procedural car:', err);
-        resolve(null);
-      }
-    );
-  });
-  return cache.ferrariPromise;
-}
-
-export function getFerrariTemplate() {
-  return cache.ferrari;
-}
-
 export function loadHDRI(themeId) {
   if (cache.hdri[themeId]) return Promise.resolve(cache.hdri[themeId]);
   const map = {
     suncoast: '/hdri/suncoast.hdr',
     alpine: '/hdri/alpine.hdr',
     neon: '/hdri/night.hdr',
+    tokyo: '/hdri/night.hdr',
   };
   const url = map[themeId] || map.suncoast;
   return new Promise((resolve) => {
