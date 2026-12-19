@@ -441,7 +441,7 @@ export class SoundEngine {
     osc.stop(t + (finalGo ? 0.46 : 0.2));
   }
 
-  playImpact(strength = 0.6) {
+  playImpact(strength = 0.6, isHeavy = false) {
     if (!this.ready || !this.ctx || this.muted || !this.activeState) return;
     const now = performance.now();
     if (now - this.lastImpactAt < 110) return;
@@ -454,27 +454,27 @@ export class SoundEngine {
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(145 + s * 45, t);
-    osc.frequency.exponentialRampToValueAtTime(36, t + 0.2);
-    g.gain.setValueAtTime(0.42 * s, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+    osc.frequency.setValueAtTime(isHeavy ? 175 : 145 + s * 45, t);
+    osc.frequency.exponentialRampToValueAtTime(28, t + (isHeavy ? 0.32 : 0.2));
+    g.gain.setValueAtTime((isHeavy ? 0.56 : 0.42) * s, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + (isHeavy ? 0.34 : 0.22));
     osc.connect(g).connect(this.limiter);
     osc.start(t);
-    osc.stop(t + 0.24);
+    osc.stop(t + 0.36);
 
-    // Metallic crunch burst
+    // Metallic crunch & debris shatter burst on heavy crashes
     const n = this.ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
     const f = this.ctx.createBiquadFilter();
     f.type = 'bandpass';
-    f.frequency.value = 950 * s + 380;
-    f.Q.value = 1.2;
+    f.frequency.value = isHeavy ? 1450 : 950 * s + 380;
+    f.Q.value = isHeavy ? 0.85 : 1.2;
     const ng = this.ctx.createGain();
-    ng.gain.setValueAtTime(0.28 * s, t);
-    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    ng.gain.setValueAtTime((isHeavy ? 0.44 : 0.28) * s, t);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + (isHeavy ? 0.28 : 0.14));
     n.connect(f).connect(ng).connect(this.limiter);
     n.start(t);
-    n.stop(t + 0.16);
+    n.stop(t + 0.3);
   }
 
   playLapChime(finalLap = false) {
@@ -498,10 +498,60 @@ export class SoundEngine {
 
   playFinishFanfare(won = false) {
     if (!this.ready || !this.ctx || this.muted) return;
-    const notes = won
-      ? [523.25, 659.25, 783.99, 1046.5, 1318.5]
-      : [440, 523.25, 659.25, 587.33];
     const t0 = this.ctx.currentTime;
+    if (won) {
+      // Grand-Prix Champion brassy triad fanfare + rising stadium crowd cheer swell!
+      const melody = [
+        [523.25, 0.00, 0.16],
+        [659.25, 0.12, 0.16],
+        [783.99, 0.24, 0.18],
+        [1046.5, 0.38, 0.65],
+        [1318.5, 0.56, 0.90],
+      ];
+      melody.forEach(([freq, delay, dur]) => {
+        const osc = this.ctx.createOscillator();
+        const osc2 = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc2.type = 'sine';
+        osc.frequency.value = freq;
+        osc2.frequency.value = freq * 1.5;
+        const t = t0 + delay;
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.24, t + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        const subG = this.ctx.createGain();
+        subG.gain.value = 0.25;
+        osc.connect(g);
+        osc2.connect(subG).connect(g);
+        g.connect(this.limiter);
+        osc.start(t);
+        osc2.start(t);
+        osc.stop(t + dur + 0.05);
+        osc2.stop(t + dur + 0.05);
+      });
+
+      // Stadium crowd cheer swell (bandpassed pink noise)
+      const cheer = this.ctx.createBufferSource();
+      cheer.buffer = this.noiseBuffer;
+      cheer.loop = true;
+      const cf = this.ctx.createBiquadFilter();
+      cf.type = 'bandpass';
+      cf.frequency.setValueAtTime(750, t0);
+      cf.frequency.linearRampToValueAtTime(1180, t0 + 0.8);
+      cf.frequency.linearRampToValueAtTime(820, t0 + 2.6);
+      cf.Q.value = 0.85;
+      const cg = this.ctx.createGain();
+      cg.gain.setValueAtTime(0.001, t0);
+      cg.gain.linearRampToValueAtTime(0.22, t0 + 0.35);
+      cg.gain.exponentialRampToValueAtTime(0.001, t0 + 2.8);
+      cheer.connect(cf).connect(cg).connect(this.limiter);
+      cheer.start(t0);
+      cheer.stop(t0 + 2.9);
+      return;
+    }
+
+    const notes = [440, 523.25, 659.25, 587.33];
     notes.forEach((freq, i) => {
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();

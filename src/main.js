@@ -81,6 +81,9 @@ class RacingGame {
     this.trafficMode = 'light';
     this.traffic = [];
     this.camModeIdx = 0;
+    this.hitStopTimer = 0;
+    this.celebrating = false;
+    this.fireworkTimer = 0;
 
     // Runtime state
     this.state = 'menu'; // menu | countdown | racing | paused | finished
@@ -602,15 +605,29 @@ class RacingGame {
       saveRecords(this.records);
     }
 
-    this.audio.playFinishFanfare(this.player.rank === 1);
+    const isWin = this.player.rank === 1;
+    this.celebrating = isWin;
+    this.fireworkTimer = 0.9;
+    this.audio.playFinishFanfare(isWin);
+
+    const card = document.getElementById('results-card');
+    card.classList.toggle('champion', isWin);
+    document.getElementById('champion-trophy').classList.toggle('hidden', !isWin);
 
     document.getElementById('finish-track-label').textContent = this.track.def.name.toUpperCase();
-    document.getElementById('finish-headline').textContent = `${ordinal(this.player.rank)} PLACE`;
+    document.getElementById('finish-headline').textContent = isWin ? 'VICTORY! 1ST PLACE' : `${ordinal(this.player.rank)} PLACE`;
     document.getElementById('res-total').textContent = formatTime(totalTime);
     document.getElementById('res-best').textContent = formatTime(this.player.bestLap || totalTime / this.totalLaps);
     document.getElementById('res-speed').textContent = `${this.player.topSpeedReached} KM/H`;
     document.getElementById('res-drift').textContent = this.player.driftScore.toLocaleString();
     document.getElementById('new-record-badge').classList.toggle('hidden', !isRecord);
+
+    // Launch initial massive 3D confetti & firework victory burst when winning 1st place!
+    if (isWin) {
+      this.effects.launchConfettiBurst(this.player.pos, 110);
+      this.effects.launchFirework(this.player.pos.clone().add(new THREE.Vector3(-8, 0, -6)), 0xffc400);
+      this.effects.launchFirework(this.player.pos.clone().add(new THREE.Vector3(8, 0, 6)), 0x00e5ff);
+    }
 
     // Build final standings with accurate intervals
     const sorted = [...this.racers].sort((a, b) => a.rank - b.rank);
@@ -734,10 +751,15 @@ class RacingGame {
     }
   }
 
-  onPlayerImpact(strength) {
-    this.camShake = Math.max(this.camShake, strength * 0.9);
-    this.audio.playImpact(strength);
-    if (strength > 0.35) this.hud.flashImpact();
+  onPlayerImpact(strength, isHeavy = false, label = '') {
+    this.camShake = Math.max(this.camShake, strength * (isHeavy ? 1.45 : 0.9));
+    this.audio.playImpact(strength, isHeavy);
+    if (strength > 0.35 || isHeavy) this.hud.flashImpact();
+    if (isHeavy) {
+      // Crisp micro hit-stop punch for real visceral crash feel!
+      this.hitStopTimer = 0.055;
+      this.hud.showBanner(label ? `CRASH! ${label.toUpperCase()}` : 'CRASHED!', 'default', 950);
+    }
   }
 
   updateTrackAtmosphere(now) {
@@ -792,7 +814,7 @@ class RacingGame {
       }
       resolveCarCollisions(this.racers, this.effects, null);
       if (this.traffic.length) {
-        stepTraffic(this.traffic, this.track, dt);
+        stepTraffic(this.traffic, this.track, dt, this.effects);
         resolveTrafficInteractions(this.racers, this.traffic, this.effects, null, null);
       }
       this.effects.update(dt, this.camera);
@@ -842,6 +864,15 @@ class RacingGame {
     }
 
     if (this.state === 'racing') {
+      // Brief micro hit-stop on massive high-speed crashes
+      if (this.hitStopTimer > 0) {
+        this.hitStopTimer -= rawDt;
+        this.effects.update(dt * 0.3, this.camera);
+        this.updateCamera(dt);
+        this.renderScene();
+        return;
+      }
+
       this.raceTime += dt;
       const diffMult = DIFF_MULT[this.difficulty] || 0.96;
       const pControls = this.readPlayerControls();
@@ -875,12 +906,12 @@ class RacingGame {
 
       resolveCarCollisions(this.racers, this.effects, (s) => this.onPlayerImpact(s));
       if (this.traffic.length) {
-        stepTraffic(this.traffic, this.track, dt);
+        stepTraffic(this.traffic, this.track, dt, this.effects);
         resolveTrafficInteractions(
           this.racers,
           this.traffic,
           this.effects,
-          (s) => this.onPlayerImpact(s),
+          (s, isHeavy, label) => this.onPlayerImpact(s, isHeavy, label),
           (label) => {
             this.hud.showBanner(`NEAR MISS! ${label.toUpperCase()} +150`, 'boost', 900);
           }
@@ -919,6 +950,20 @@ class RacingGame {
       for (const r of this.racers) {
         const ctrl = computeAIControls(r, this.track, 0.72, r.progress, dt);
         stepCarPhysics(r, ctrl, this.track, dt, this.effects, null, this.raceTime, this.totalLaps, false);
+      }
+      // Ongoing fireworks & confetti celebration for 1st-place winner!
+      if (this.celebrating && this.player) {
+        this.fireworkTimer -= dt;
+        if (this.fireworkTimer <= 0) {
+          this.fireworkTimer = 1.05;
+          const colors = [0xffc400, 0x00e5ff, 0xff3b30, 0x22e66a, 0xff2fa8];
+          const col = colors[Math.floor(Math.random() * colors.length)];
+          const off = new THREE.Vector3((Math.random() - 0.5) * 26, 0, (Math.random() - 0.5) * 26);
+          this.effects.launchFirework(this.player.pos.clone().add(off), col);
+          if (Math.random() > 0.45) {
+            this.effects.launchConfettiBurst(this.player.pos, 45);
+          }
+        }
       }
       this.effects.update(dt, this.camera);
       this.updateCamera(dt);

@@ -849,6 +849,57 @@ kbd {
   width: min(600px, 100%);
 }
 
+.results-card.champion {
+  border-color: rgba(255, 196, 0, 0.72);
+  background: linear-gradient(160deg, rgba(28, 22, 8, 0.90) 0%, rgba(10, 14, 22, 0.90) 55%, rgba(28, 18, 6, 0.92) 100%);
+  box-shadow: 0 0 58px rgba(255, 196, 0, 0.28), 0 24px 64px rgba(0, 0, 0, 0.65);
+  animation: championPulse 1.8s ease-in-out infinite alternate;
+}
+
+@keyframes championPulse {
+  from { box-shadow: 0 0 36px rgba(255, 196, 0, 0.22), 0 24px 64px rgba(0, 0, 0, 0.65); }
+  to   { box-shadow: 0 0 68px rgba(255, 196, 0, 0.48), 0 24px 64px rgba(0, 0, 0, 0.65); }
+}
+
+.champion-trophy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.trophy-icon {
+  font-size: 56px;
+  line-height: 1;
+  filter: drop-shadow(0 0 22px rgba(255, 196, 0, 0.75));
+  animation: trophyBounce 0.9s cubic-bezier(0.22, 1, 0.36, 1) infinite alternate;
+}
+
+@keyframes trophyBounce {
+  from { transform: translateY(0) scale(1); }
+  to   { transform: translateY(-9px) scale(1.08); }
+}
+
+.champion-tag {
+  display: inline-block;
+  padding: 4px 16px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #ff9d00, #ffd84d, #ff9d00);
+  color: #160f00;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.22em;
+  box-shadow: 0 0 18px rgba(255, 196, 0, 0.55);
+}
+
+.results-card.champion .modal-title {
+  background: linear-gradient(90deg, #ffe37a 0%, #ffc400 45%, #fff7d1 70%, #ff9d00 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
 .modal-title {
   font-family: var(--font-display);
   font-size: 46px;
