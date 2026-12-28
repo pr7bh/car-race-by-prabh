@@ -5,20 +5,26 @@ import { StarterRig } from './starter.js';
 import { createCheckerTexture } from './textures.js';
 
 // The race starter ("Blonde Woman In Jeans" by Grauwolf, CC-BY-4.0, simplified, rigged and dressed
-// in a racing jacket). She walks onto the grid, points at the cars, drops her arms for GO!, lets the
-// field pass on both sides and then runs to her podium, where she waves at everyone who comes by.
+// in a racing jacket, moved by motion capture from mocap.cs.cmu.edu). She walks onto the grid,
+// points out the two rows of cars, raises her arms and drops them for GO!. Once the field has passed
+// she walks to her podium, where she waves at everyone who comes by.
 const SCALE = 1.735; // 2.95 units tall, to match the slightly oversized cars
 const PODIUM_HEIGHT = 0.85;
-const WALK_FROM = 3.4; // starting point behind the line, seen from the cars
+const RAMP_START = 2.15; // distance from the center of the podium
+const RAMP_LENGTH = 2.4;
 const MARK = -2.2; // her mark on the grid, just in front of the first row
 export const INTRO_TIME = 2.7; // walk to the mark before the countdown starts
 const COUNTDOWN_SHOT = 5.9; // countdown time at which the opening shot begins
+const ON_MARK = 3.3; // countdown time at which she has to stand there
+const WALK_PACE = 0.88;
+
+// Moments in the "go" clip: both arms raised, a short stretch that can be held, and the drop
+const ARMS_UP = 0.36;
+const ARMS_HELD = 0.06;
+const ARMS_DROP = 1.24;
 
 const _v = new THREE.Vector3();
-const _from = new THREE.Vector3();
 const _x = new THREE.Vector3();
-const _z = new THREE.Vector3();
-const _m = new THREE.Matrix4();
 
 const angleTo = (a, b) => {
   let d = b - a;
@@ -55,42 +61,51 @@ function createPodium(accentHex) {
   return podium;
 }
 
-// Checkered flag on a pole, in the scale of the character
+// Ramp from the podium down to the ground: origin at the top edge, leading down along +z
+function createRamp() {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x2a3142, roughness: 0.6, metalness: 0.4 });
+  const ramp = new THREE.Group();
+  const landing = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.08, 0.95).translate(0, -0.03, -0.46), mat);
+  const slope = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.08, Math.hypot(PODIUM_HEIGHT, RAMP_LENGTH)), mat);
+  slope.rotation.x = Math.atan2(PODIUM_HEIGHT, RAMP_LENGTH);
+  slope.position.set(0, -PODIUM_HEIGHT / 2 - 0.03, RAMP_LENGTH / 2);
+  landing.receiveShadow = true;
+  slope.receiveShadow = true;
+  ramp.add(landing, slope);
+  return ramp;
+}
+
+// Checkered flag on a pole at the corner of the podium
 function createFlag() {
   const group = new THREE.Group();
   const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.009, 0.011, 1.15, 8).translate(0, 0.4, 0),
+    new THREE.CylinderGeometry(0.03, 0.036, 4.1, 8).translate(0, 2.05, 0),
     new THREE.MeshStandardMaterial({ color: 0xd0d7e2, metalness: 0.9, roughness: 0.22 })
   );
   const texture = createCheckerTexture();
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.repeat.set(1, 2);
-  const WIDTH = 0.78;
-  const geo = new THREE.PlaneGeometry(WIDTH, 0.52, 14, 7).translate(WIDTH / 2, 0, 0);
+  const WIDTH = 1.9;
+  const geo = new THREE.PlaneGeometry(WIDTH, 1.25, 14, 7).translate(WIDTH / 2, 0, 0);
   const base = geo.attributes.position.clone();
   const cloth = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide }));
-  cloth.position.y = 0.7;
+  cloth.position.y = 3.42;
   cloth.castShadow = true;
   cloth.frustumCulled = false;
   group.add(pole, cloth);
 
   let phase = 0;
-  let speed = 8;
-  let amp = 0.05;
-  const update = (dt, energy) => {
-    const k = 1 - Math.exp(-8 * dt);
-    speed += (6 + energy * 10 - speed) * k;
-    amp += (0.035 + energy * 0.075 - amp) * k;
-    phase += dt * speed;
+  const update = (dt) => {
+    phase += dt * 6.5;
     const pos = geo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
       const fx = base.getX(i);
       const fy = base.getY(i);
       const pin = fx / WIDTH;
-      const wave = Math.sin(fx * 11.5 - phase + fy * 3) + Math.sin(fx * 24 - phase * 1.75 - fy * 5) * 0.26;
-      pos.setZ(i, wave * amp * pin);
-      pos.setY(i, fy - (0.05 + Math.sin(phase * 0.3 + fx * 2.7) * 0.03) * pin * pin);
+      const wave = Math.sin(fx * 4.7 - phase + fy * 1.2) + Math.sin(fx * 9.8 - phase * 1.75 - fy * 2) * 0.26;
+      pos.setZ(i, wave * 0.13 * pin);
+      pos.setY(i, fy - (0.12 + Math.sin(phase * 0.3 + fx * 1.1) * 0.06) * pin * pin);
     }
     pos.needsUpdate = true;
   };
@@ -114,8 +129,8 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
   root.add(keyLight);
 
   const flag = createFlag();
-  flag.group.visible = false;
-  actor.add(flag.group);
+  flag.group.position.set(-1.42, PODIUM_HEIGHT, -1.42);
+  podium.add(flag.group);
 
   let rig = null;
   loadMarshal().then((gltf) => {
@@ -128,9 +143,8 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
       child.receiveShadow = true;
       child.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 1.6); // room for every pose
     });
-    rig = new StarterRig(model);
+    rig = new StarterRig(model, gltf.animations);
     actor.add(model);
-    flag.group.visible = true;
   });
 
   const travel = start.tangent; // direction the cars drive in
@@ -138,41 +152,50 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
   const roadPoint = (along, side, target) =>
     target.copy(start.point).addScaledVector(travel, along).addScaledVector(start.right, side).setY(start.point.y + 0.05);
   const podiumTop = podiumPos.clone().setY(podiumPos.y + PODIUM_HEIGHT);
-  const podiumStep = podiumPos.clone().addScaledVector(start.right, -2.1).setY(start.point.y + 0.05);
+
+  // The open corner of the podium points at the approaching cars, and the ramp leads down from there
+  const rampTop = podiumTop.clone().addScaledVector(travel, -RAMP_START);
+  const rampFoot = podiumTop.clone().addScaledVector(travel, -RAMP_START - RAMP_LENGTH).setY(start.point.y + 0.05);
+  const ramp = createRamp();
+  ramp.position.copy(rampTop);
+  ramp.rotation.y = facingCars;
+  root.add(ramp);
 
   const pos = podiumTop.clone();
-  const lastPos = pos.clone();
-  const goal = new THREE.Vector3();
   let yaw = podiumYaw;
   let mode = 'podium'; // podium | grid | go | leaving
   let clock = 0;
   let goTime = 0;
   let lateral = 0;
-  let jump = 0;
+  let sidestep = 0; // -1 | 0 | 1: stepping out of the way of a car
+  let pace = 0; // current walking speed
+  let waypoint = 0;
+  let sinceWave = 0;
 
-  // Walk or run towards `goal`, returns true on arrival
-  const moveTo = (speed, dt) => {
-    const d = _v.subVectors(goal, pos).length();
-    if (d <= speed * dt) {
-      pos.copy(goal);
-      return true;
-    }
-    pos.addScaledVector(_v, (speed * dt) / d);
-    return false;
+  const turnTowards = (target, rate, dt) => {
+    const d = angleTo(yaw, target);
+    yaw += THREE.MathUtils.clamp(d * (1 - Math.exp(-5 * dt)), -rate * dt, rate * dt);
+    return Math.abs(d);
   };
 
-  // Step aside for a car that is about to run her over
-  const dodge = (cars, dt) => {
+  // Which way to step to let a car through, 0 if none is about to come too close
+  const dodgeDirection = (cars) => {
     for (const v of cars) {
-      const dx = v.pos.x - pos.x;
-      const dz = v.pos.z - pos.z;
-      const ahead = -(dx * travel.x + dz * travel.z); // > 0: the car still has to pass her
-      if (ahead < -2 || ahead > 15) continue;
-      const gap = dx * start.right.x + dz * start.right.z;
-      if (Math.abs(gap) > 2.5) continue;
-      const away = gap > 0 ? -1 : 1;
-      lateral = THREE.MathUtils.clamp(lateral + away * 8.5 * dt, -roadHalf + 1.5, roadHalf - 1.5);
+      _v.subVectors(v.pos, pos);
+      const distance = -_v.dot(travel); // > 0: the car still has to pass her
+      if (distance < -2.5 || distance > Math.max(14, (v.forwardSpeed || 0) * 0.9)) continue;
+      const gap = _v.dot(start.right);
+      const room = sidestep ? 2.8 : 2;
+      if (Math.abs(gap) < room) return sidestep || (gap > 0 ? -1 : 1);
     }
+    return 0;
+  };
+
+  // Walk in the direction she faces, with steps that match the distance covered
+  const walk = (speed, clip, dt) => {
+    pace += (speed - pace) * (1 - Math.exp(-5 * dt));
+    rig?.move(clip, { fade: 0.3, rate: pace / (rig.clips[clip].speed * SCALE) });
+    return pace * dt;
   };
 
   function update(dt, { state = 'menu', countdown = 0, won = false, revving = false, player = null, cars = [] } = {}) {
@@ -182,142 +205,139 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
     if (state === 'countdown') {
       if (mode !== 'grid') {
         mode = 'grid';
-        lateral = 0;
         yaw = facingCars;
-        roadPoint(countdown > 3.3 ? WALK_FROM : MARK, 0, pos); // no walk after a restart
-        lastPos.copy(pos);
+        rig?.signal(null, { fade: 0 });
+        if (countdown > ON_MARK) rig?.move('enter', { fade: 0, rate: 0, restart: true });
+        else rig?.move('stand', { fade: 0 }); // no walk after a restart
       }
     } else if (mode === 'grid') {
       mode = state === 'racing' ? 'go' : 'podium';
       goTime = 0;
+      lateral = 0;
+      sidestep = 0;
+      pace = 0;
+      rig?.signal('go', { fade: 0.08, from: ARMS_DROP, rate: 1.15, restart: true });
     }
-    if (state === 'menu' && mode !== 'podium') mode = 'podium';
+    if (state === 'menu' && mode !== 'podium') {
+      mode = 'podium';
+      rig?.signal(null);
+    }
 
-    let pose = 'idle';
-    let rate = 7;
-    let energy = 0.35;
-    let turnTo = yaw;
-    let lookAtPlayer = 1;
-    const extra = { hipX: Math.sin(clock * 1.7) * 0.012, side: Math.sin(clock * 1.7) * 1.5, lean: Math.sin(clock * 2.3) * 0.8 };
+    let target = player; // what she looks at
+    let attention = 0.8;
 
     if (mode === 'grid') {
-      turnTo = facingCars;
-      if (countdown > 3.25) {
-        roadPoint(MARK, 0, goal);
-        const left = countdown - 3.45;
-        const arrived = moveTo(left > 0.05 ? Math.min(4, pos.distanceTo(goal) / left) : 6, dt);
-        pose = arrived ? 'idle' : 'walk';
-        lookAtPlayer = 0.4;
-      } else {
-        roadPoint(MARK, 0, pos);
-        if (countdown > 2.15) pose = 'pointRight';
-        else if (countdown > 1.15) pose = 'pointLeft'; // the player waits on her left
-        else pose = 'armsUp';
-        lookAtPlayer = pose === 'pointRight' ? 0 : 0.6;
-        rate = 11;
-        if (pose === 'pointLeft' && revving) {
-          // Come on, show me what you've got!
-          extra.lEl = 38 + Math.sin(clock * 15) * 34;
-          extra.headPitch = Math.sin(clock * 15) * 5;
-        } else if (pose === 'armsUp') {
-          extra.side = Math.sin(clock * 9) * 3;
-          extra.poleAz = Math.sin(clock * 9) * 35;
-          energy = 0.8;
+      roadPoint(MARK, 0, pos);
+      if (countdown > ON_MARK - 0.05) {
+        // The recorded walk ends on the mark exactly when the countdown begins
+        const entry = rig?.body[rig.body.length - 1];
+        if (entry?.name === 'enter') {
+          entry.time = Math.max(0, entry.clip.duration - (countdown - ON_MARK) * WALK_PACE);
+          pos.addScaledVector(travel, rig.distanceLeft('enter', entry.time) * SCALE);
+        }
+        attention = 0.35;
+      } else if (rig) {
+        rig.move('stand', { fade: 0.45 });
+        if (countdown > 2.2) {
+          rig.signal('pointRight', { fade: 0.3 });
+          attention = 0;
+        } else if (countdown > 1.2) {
+          // The player waits on her left. Revving gets a "come on, show me!"
+          rig.signal(revving ? 'beckon' : 'pointLeft', { fade: 0.3 });
+          attention = 0.7;
+        } else {
+          const ready = rig.signal('go', { fade: 0.3, rate: 0 });
+          const t = 1.2 - countdown;
+          ready.time = t < ARMS_UP ? t : ARMS_UP + (0.5 - 0.5 * Math.cos((t - ARMS_UP) * 2.4)) * ARMS_HELD;
         }
       }
     } else if (mode === 'go') {
       goTime += dt;
-      dodge(cars, dt);
-      _from.copy(pos);
-      roadPoint(MARK, lateral, pos);
-      pos.lerpVectors(_from, pos, 1 - Math.exp(-14 * dt));
-      energy = 1;
-      if (goTime < 0.7) {
-        pose = 'slash';
-        rate = 22;
+      sidestep = dodgeDirection(cars);
+      if (Math.abs(lateral) > roadHalf - 1.5) sidestep = 0;
+      if (sidestep) {
+        // Jog a few steps to the side
+        turnTowards(Math.atan2(start.right.x * sidestep, start.right.z * sidestep), 9, dt);
+        lateral += sidestep * walk(5.2, 'jog', dt);
       } else {
-        // Up again, and turn after the cars as they rush by
-        pose = 'cheer';
-        rate = 9;
-        extra.side = Math.sin(clock * 8) * 6;
-        extra.poleAz = Math.sin(clock * 8) * 40;
-        const passed = player && _v.subVectors(player.pos, pos).dot(travel) > 0;
-        if (passed) turnTo = facingCars + Math.PI;
+        const turning = turnTowards(facingCars, 4, dt) > 0.4;
+        if (pace > 0.3) {
+          lateral += Math.sign(lateral) * walk(0, 'jog', dt);
+        } else {
+          pace = 0;
+          rig?.move(turning ? 'walk' : 'stand', { fade: 0.3 });
+        }
       }
+      roadPoint(MARK, lateral, pos);
+
       let clear = true;
       for (const v of cars) {
         const along = _v.subVectors(v.pos, pos).dot(travel);
         if (along < 3 && along > -45) clear = false;
+        // Follow the last car with her eyes
+        if (along > -45 && along < 40 && (!target || along < _x.subVectors(target.pos, pos).dot(travel))) target = v;
       }
-      if (goTime > 1.3 && (clear || goTime > 6)) mode = 'leaving';
+      if (goTime > 0.55) {
+        // Arms down, unless the player is still standing there
+        const waiting = goTime > 2 && !sidestep && player && _v.subVectors(player.pos, pos).dot(travel) < -3;
+        rig?.signal(waiting ? 'beckon' : null, { fade: 0.4 });
+      }
+      if (goTime > 1.3 && (clear || goTime > 7)) {
+        mode = 'leaving';
+        waypoint = 0;
+      }
     } else if (mode === 'leaving') {
-      pose = 'run';
-      rate = 10;
-      energy = 0.9;
-      lookAtPlayer = 0.5;
-      const onStep = pos.distanceToSquared(podiumStep) < 0.02 || pos.y > podiumStep.y + 0.02;
-      goal.copy(onStep ? podiumTop : podiumStep);
-      turnTo = Math.atan2(goal.x - pos.x, goal.z - pos.z);
-      if (moveTo(onStep ? 3.6 : 6.4, dt) && onStep) mode = 'podium';
+      rig?.signal(null, { fade: 0.4 });
+      attention = 0.4;
+      const goal = [rampFoot, rampTop, podiumTop][waypoint];
+      _v.subVectors(goal, pos).setY(0);
+      const left = _v.length();
+      const off = turnTowards(Math.atan2(_v.x, _v.z), 3.2, dt);
+      const step = walk(off > 1 ? 1.4 : 3, 'walk', dt);
+      if (left < (waypoint === 0 ? 0.7 : 0.25)) {
+        waypoint++;
+        if (waypoint === 3) {
+          mode = 'podium';
+          sinceWave = 0;
+        }
+      } else {
+        // Along her nose, bent towards the goal so she can't circle around it
+        _x.set(Math.sin(yaw), 0, Math.cos(yaw)).lerp(_v.divideScalar(left), Math.min(1, 1.2 / left)).normalize();
+        pos.addScaledVector(_x, step);
+        const climb = _x.subVectors(pos, rampFoot).dot(travel) / RAMP_LENGTH;
+        pos.y = waypoint === 0 ? rampFoot.y : THREE.MathUtils.lerp(rampFoot.y, rampTop.y, THREE.MathUtils.clamp(climb, 0, 1));
+      }
     } else {
       pos.copy(podiumTop);
-      turnTo = podiumYaw;
+      pace = 0;
+      const turning = turnTowards(podiumYaw, 2.4, dt) > 0.35;
+      rig?.move(turning ? 'walk' : 'stand', { fade: 0.35, rate: turning ? 0.8 : 1 });
       const near = player && player.pos.distanceToSquared(pos) < 85 * 85;
-      if (state === 'finished') {
-        pose = won ? 'cheer' : 'wave';
-        energy = 1;
-      } else if (near) {
-        pose = 'wave';
-        energy = 0.8;
-      }
-      if (pose !== 'idle') {
-        const beat = Math.sin(clock * (state === 'finished' ? 9 : 6.5));
-        extra.rAbd = beat * 16;
-        extra.poleAz = beat * 55;
-        extra.poleEl = -Math.abs(beat) * 16;
-        extra.side = beat * 3;
-        if (pose === 'cheer') extra.lEl = beat * 24;
-      }
+      sinceWave = near ? 0 : sinceWave + dt;
+      let signal = null;
+      if (state === 'finished') signal = won && clock % 7 < 4.5 ? 'cheer' : 'wave';
+      else if (near) signal = 'wave';
+      else if (sinceWave % 16 > 8) signal = 'hips';
+      rig?.signal(signal, { fade: signal === 'hips' ? 0.6 : 0.4, rate: signal === 'wave' ? 0.8 : 1 });
+      if (!near && state !== 'finished') attention = 0;
     }
 
-    const hop = state === 'finished' && won && mode === 'podium' ? Math.abs(Math.sin(clock * 5.6)) * 0.3 : 0;
-    jump += (hop - jump) * (1 - Math.exp(-18 * dt));
-
-    yaw += angleTo(yaw, turnTo) * (1 - Math.exp(-(mode === 'leaving' ? 12 : 7) * dt));
-    actor.position.set(pos.x, pos.y + jump, pos.z);
+    actor.position.copy(pos);
     actor.rotation.y = yaw;
     keyLight.position.set(pos.x + Math.sin(yaw) * 2.6, pos.y + 4.4, pos.z + Math.cos(yaw) * 2.6);
 
     if (rig) {
-      // Movement and the direction to the player, both seen from her own point of view
-      const sin = Math.sin(yaw);
-      const cos = Math.cos(yaw);
-      const vx = (pos.x - lastPos.x) / dt / SCALE;
-      const vz = (pos.z - lastPos.z) / dt / SCALE;
-      const move = { velX: vx * cos - vz * sin, velZ: vx * sin + vz * cos };
-      if (player && lookAtPlayer) {
-        const dx = player.pos.x - pos.x;
-        const dz = player.pos.z - pos.z;
-        const angle = angleTo(yaw, Math.atan2(dx, dz)) / (Math.PI / 180);
-        if (Math.abs(angle) < 115) move.lookYaw = THREE.MathUtils.clamp(angle, -60, 60) * lookAtPlayer;
-        move.lookPitch = THREE.MathUtils.clamp(60 / Math.max(6, Math.hypot(dx, dz)), 0, 10) * lookAtPlayer;
+      const look = { yaw: 0, pitch: 0, attention: 0 };
+      if (target && attention) {
+        _v.subVectors(target.pos, pos);
+        const distance = Math.hypot(_v.x, _v.z);
+        look.yaw = angleTo(yaw, Math.atan2(_v.x, _v.z));
+        look.pitch = Math.atan2(2 - _v.y, Math.max(5, distance)); // down at the car
+        if (Math.abs(look.yaw) < 2) look.attention = attention;
       }
-      rig.aim(pose, extra, rate, dt);
-      rig.solve(dt, move);
-
-      // Put the flag into her right hand, with the cloth hanging from a level pole
-      actor.updateMatrixWorld(true);
-      const hand = rig.bones.handR;
-      flag.group.position.set(0.012, -0.085, 0.02).applyMatrix4(hand.matrixWorld);
-      actor.worldToLocal(flag.group.position);
-      const dir = rig.poleDir;
-      _x.set(-1, 0, 0).lerp(_v.set(0, -1, 0), 1 - Math.abs(dir.y));
-      _x.addScaledVector(dir, -_x.dot(dir)).normalize();
-      _z.crossVectors(_x, dir);
-      flag.group.quaternion.setFromRotationMatrix(_m.makeBasis(_x, dir, _z));
-      flag.update(dt, energy);
+      rig.update(dt, look);
     }
-    lastPos.copy(pos);
+    flag.update(dt);
   }
 
   // Low shot between the front cars that slowly closes in on her. Returns the field of view.

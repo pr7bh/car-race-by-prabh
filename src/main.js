@@ -65,6 +65,7 @@ class RacingGame {
     this._tmpPos = new THREE.Vector3();
     this._tmpLook = new THREE.Vector3();
     this.marshalCue = {};
+    this.soundCue = {};
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     this._tmpOff = new THREE.Vector3();
     this._shadowX = new THREE.Vector3();
@@ -179,6 +180,7 @@ class RacingGame {
       requestAnimationFrame(this.loop);
       setTimeout(() => {
         if (screen) screen.classList.add('done');
+        this.audio.preload();
       }, 260);
     }
   }
@@ -229,7 +231,7 @@ class RacingGame {
     this.finishOverlay.classList.add('hidden');
     document.getElementById('replay-overlay').classList.remove('hidden');
     document.getElementById('replay-cam-label').textContent = REPLAY_CAMS[0];
-    this.audio.updateEngine({ active: false, speedRatio: 0, rpm: 0, throttle: 0, driftIntensity: 0, boosting: false, onCurb: false });
+    this.audio.silence();
   }
 
   exitReplay() {
@@ -732,7 +734,7 @@ class RacingGame {
   pauseRace() {
     this.state = 'paused';
     this.pauseOverlay.classList.remove('hidden');
-    this.audio.updateEngine({ active: false, speedRatio: 0, rpm: 0, throttle: 0, driftIntensity: 0, boosting: false, onCurb: false });
+    this.audio.silence();
   }
 
   resumeRace() {
@@ -749,7 +751,7 @@ class RacingGame {
     this.countdownEl.classList.add('hidden');
     document.getElementById('speed-lines').classList.remove('active');
     this.menuOverlay.classList.remove('hidden');
-    this.audio.updateEngine({ active: false, speedRatio: 0, rpm: 0, throttle: 0, driftIntensity: 0, boosting: false, onCurb: false });
+    this.audio.silence();
     this.updateMenuBestTime();
     this.loadTrackAndCars(true);
   }
@@ -813,7 +815,7 @@ class RacingGame {
   handlePlayerFinish() {
     this.state = 'finished';
     document.getElementById('speed-lines').classList.remove('active');
-    this.audio.updateEngine({ active: false, speedRatio: 0, rpm: 0, throttle: 0, driftIntensity: 0, boosting: false, onCurb: false });
+    this.audio.silence(0.5);
 
     const totalTime = this.player.finishTime;
     const key = this.recordKey();
@@ -843,7 +845,7 @@ class RacingGame {
     const isWin = this.player.rank === 1;
     this.celebrating = isWin;
     this.fireworkTimer = 0.9;
-    this.audio.playFinishFanfare(isWin);
+    this.audio.playFinish(isWin);
 
     const card = document.getElementById('results-card');
     card.classList.toggle('champion', isWin);
@@ -989,6 +991,19 @@ class RacingGame {
         this.camera.updateProjectionMatrix();
       }
     }
+  }
+
+  updateSound(dt, racing) {
+    const cue = this.soundCue;
+    cue.racing = racing;
+    cue.player = this.player;
+    cue.throttle = this.readPlayerControls().throttle;
+    cue.racers = this.racers;
+    cue.traffic = this.traffic;
+    cue.camera = this.camera;
+    // The grandstands stand along the start line
+    cue.crowd = 1 - THREE.MathUtils.smoothstep(this.player.pos.distanceTo(this.track.samples[0].point), 60, 260);
+    this.audio.update(dt, cue);
   }
 
   onPlayerImpact(strength, isHeavy = false, label = '') {
@@ -1156,13 +1171,13 @@ class RacingGame {
             this.player.boostTimer = 0.85;
             this.player.nitro = Math.min(100, this.player.nitro + 12);
             this.hud.showBanner('PERFECT LAUNCH!', 'boost', 1300);
+            this.audio.playLaunch();
           }
           document.getElementById('countdown-hint').style.opacity = '0';
           setTimeout(() => this.countdownEl.classList.add('hidden'), 650);
         }
       }
-      // Keep car engine silent until active racing round begins (clean beeps only on countdown)
-      this.audio.updateEngine({ active: false, speedRatio: 0, rpm: 0, throttle: 0, driftIntensity: 0, boosting: false, onCurb: false });
+      this.updateSound(dt, false);
       this.updateCamera(dt);
       this.renderScene();
       return;
@@ -1202,7 +1217,7 @@ class RacingGame {
         if (r.isPlayer && r.lastMiniTurbo) {
           const labels = { 1: 'MINI TURBO!', 2: 'SUPER TURBO!', 3: 'ULTRA TURBO!' };
           this.hud.showBanner(labels[r.lastMiniTurbo], 'boost', 950);
-          this.audio.playShiftBrap();
+          this.audio.playBoostKick();
         }
         if (r.isPlayer && crossedLap) {
           const isFinal = r.lap === this.totalLaps;
@@ -1237,7 +1252,7 @@ class RacingGame {
       }
       this.effects.update(dt, this.camera);
 
-      const { rpm, speedRatio } = this.hud.update(this.player, this.racers, this.raceTime, this.traffic);
+      this.hud.update(this.player, this.racers, this.raceTime, this.traffic);
 
       // Record replay keyframes at ~15 Hz for cinematic TV finish replay!
       this.replaySampleAccum += dt;
@@ -1251,17 +1266,7 @@ class RacingGame {
           })),
         });
       }
-      this.audio.updateEngine({
-        active: true,
-        speedRatio,
-        rpm,
-        throttle: pControls.throttle,
-        driftIntensity: this.player.driftIntensity,
-        boosting: this.player.boosting,
-        onCurb: this.player.onCurb,
-        offRoad: this.player.offRoad,
-        carId: this.player.spec.id,
-      });
+      this.updateSound(dt, true);
 
       this.updateCamera(dt);
       this.renderScene();

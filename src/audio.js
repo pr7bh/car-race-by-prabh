@@ -1,282 +1,216 @@
-// Realistic, high-energy procedural Web Audio GT racing engine & SFX synthesizer.
-// Engineered with custom multi-cylinder PeriodicWaves, harmonic midrange presence
-// (clear on BOTH phone/laptop speakers and headphones), DSG gearshift pops,
-// exhaust overrun crackles, turbo spool, curb rumble strips, gravel, tire scrub,
-// nitro afterburner, and a master compressor limiter.
+import { EFFECTS, EFFECTS_URL, ENGINES } from './audio-bank.js';
+import { gearFor, revsIn } from './gearbox.js';
 
-function makeSoftClipCurve(amount = 2.2) {
-  const n = 1024;
-  const curve = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const x = (i * 2) / n - 1;
-    curve[i] = Math.tanh(x * amount) / Math.tanh(amount);
-  }
-  return curve;
+// Sound built from recordings of real cars, tires, crashes and crowds. An engine is a row of short
+// loops recorded at different engine speeds: the two closest to the current speed play together,
+// slightly sped up or slowed down to hit the exact pitch.
+
+const SHIFT_TIME = 0.12;
+const MIN_GEAR_TIME = 0.42; // a gear stays in at least this long, the limiter bridges the gap
+const PASS_PEAK = 1.55; // seconds into the "pass" recording at which the car is right beside you
+const HEARING_RANGE = 75; // how far away rivals can be heard
+const MASTER_LEVEL = 0.9;
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (x, lo, hi) => {
+  const t = clamp((x - lo) / (hi - lo), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+// Let a parameter glide to a value. Tiny changes are skipped, which saves thousands of calls a second.
+function glide(param, value, tau, time) {
+  const last = param.goal;
+  if (last !== undefined && value !== 0 && Math.abs(value - last) < 0.0015 * Math.max(1, Math.abs(last))) return;
+  if (last === value) return;
+  param.goal = value;
+  param.setTargetAtTime(value, time, tau);
 }
 
-function createEngineWave(ctx, profile = 'v6') {
-  // Fourier coefficients representing smoothed combustion exhaust pressure pulses
-  // Strong 1st-4th harmonics + mild upper fizz = rich real engine, zero mosquito buzz
-  const maps = {
-    viper:   [0, 0.95, 0.68, 0.54, 0.34, 0.22, 0.16, 0.08, 0.05], // Twin-Turbo V6 bark
-    apex911: [0, 0.85, 0.78, 0.66, 0.44, 0.28, 0.19, 0.11, 0.07], // Singing Flat-6 boxer
-    valkyrie:[0, 1.00, 0.82, 0.48, 0.42, 0.20, 0.14, 0.09, 0.04], // Thunderous V8 rumble
-  };
-  const coeffs = maps[profile] || maps.viper;
-  const real = new Float32Array(coeffs.length);
-  const imag = new Float32Array(coeffs.length);
-  for (let i = 1; i < coeffs.length; i++) {
-    imag[i] = coeffs[i];
+// Engine speed and gear changes derived from the car's speed. `rpm` runs from 0 to 1 (redline).
+class Drivetrain {
+  constructor(idle) {
+    this.idle = idle;
+    this.reset();
   }
-  return ctx.createPeriodicWave(real, imag, { disableNormalization: false });
+
+  reset() {
+    this.rpm = this.idle;
+    this.gear = 1;
+    this.load = 0;
+    this.shiftTimer = 0;
+    this.sinceShift = 1;
+  }
+
+  // Returns 1 on an upshift, -1 on a downshift
+  update(dt, ratio, throttle, inGear, boosting = false) {
+    let shifted = 0;
+    let load = throttle;
+    if (!inGear) {
+      // Clutch down: the engine spins up freely and bounces off the limiter
+      const target = throttle > 0 ? 0.86 : this.idle;
+      const rate = throttle > 0 ? 6 : 2.6;
+      this.rpm += (target - this.rpm) * (1 - Math.exp(-rate * dt));
+      if (this.rpm > 0.82) this.rpm -= 0.09;
+      this.gear = 1;
+    } else {
+      this.sinceShift += dt;
+      const gear = this.sinceShift < MIN_GEAR_TIME ? this.gear : gearFor(ratio, this.gear);
+      shifted = Math.sign(gear - this.gear);
+      this.gear = gear;
+      if (shifted) {
+        this.shiftTimer = SHIFT_TIME;
+        this.sinceShift = 0;
+      }
+      // Pulling away, the clutch slips and keeps the revs up
+      const slip = throttle * 0.55 * (1 - smoothstep(ratio, 0.03, 0.15));
+      const target = clamp(Math.max(this.idle, revsIn(gear, ratio), slip) + (boosting ? 0.03 : 0), 0, 1.03);
+      this.rpm += (target - this.rpm) * (1 - Math.exp(-(this.shiftTimer > 0 ? 16 : 24) * dt));
+      if (this.shiftTimer > 0) {
+        this.shiftTimer -= dt;
+        load = 0.1;
+      }
+    }
+    this.load += (load - this.load) * (1 - Math.exp(-(load > this.load ? 22 : 13) * dt));
+    return shifted;
+  }
+}
+
+// All loops of one engine recording, playing silently until they are needed
+class EngineVoice {
+  constructor(ctx, buffer, loops, output, step = 1) {
+    this.redline = loops[loops.length - 1][0];
+    this.drive = new Drivetrain((loops[0][0] / this.redline) * 0.98);
+    this.tone = ctx.createBiquadFilter();
+    this.tone.type = 'lowpass';
+    this.tone.frequency.value = 2000;
+    this.tone.Q.value = 0.3;
+    this.level = ctx.createGain();
+    this.level.gain.value = 0;
+    this.pan = ctx.createStereoPanner?.() ?? null;
+    this.tone.connect(this.level);
+    if (this.pan) this.level.connect(this.pan).connect(output);
+    else this.level.connect(output);
+
+    this.loops = loops.filter((_, i) => (loops.length - 1 - i) % step === 0 || i === 0).map(([hz, start, length]) => {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
+      source.loopStart = start;
+      source.loopEnd = start + length;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      source.connect(gain).connect(this.tone);
+      source.start(0, start + Math.random() * length);
+      return { hz, source, gain: gain.gain };
+    });
+    this.wobble = Math.random() * 10;
+  }
+
+  // `volume` 0..1, `pitch`: extra factor for the Doppler effect
+  update(time, volume, pitch = 1, pan = 0) {
+    const { rpm, load } = this.drive;
+    // No engine runs perfectly evenly
+    const drift = 1 + 0.004 * Math.sin(time * 5.1 + this.wobble) + 0.003 * Math.sin(time * 13.7 + this.wobble * 3);
+    const hz = Math.max(0.05, rpm) * this.redline * drift;
+    let i = 0;
+    while (i < this.loops.length - 2 && hz > this.loops[i + 1].hz) i++;
+    const a = this.loops[i];
+    const b = this.loops[i + 1];
+    const mix = smoothstep(Math.log(hz / a.hz) / Math.log(b.hz / a.hz), 0.25, 0.75);
+    for (const loop of this.loops) {
+      const share = loop === a ? Math.cos((mix * Math.PI) / 2) : loop === b ? Math.sin((mix * Math.PI) / 2) : 0;
+      glide(loop.gain, share < 0.001 ? 0 : share, 0.02, time);
+      if (share > 0) glide(loop.source.playbackRate, (hz / loop.hz) * pitch, 0.015, time);
+    }
+    // Off the throttle an engine gets quieter and duller
+    glide(this.tone.frequency, lerp(1300, 9500, load) * lerp(0.6, 1.25, rpm), 0.04, time);
+    glide(this.level.gain, volume * lerp(0.42, 1, load) * lerp(0.6, 1, Math.min(1, rpm)), 0.035, time);
+    if (this.pan) glide(this.pan.pan, pan, 0.06, time);
+  }
+
+  silence(time, tau) {
+    glide(this.level.gain, 0, tau, time);
+  }
 }
 
 export class SoundEngine {
   constructor() {
     this.ctx = null;
-    this.master = null;
-    this.limiter = null;
     this.muted = false;
-    this.ready = false;
+    this.files = null; // downloads in progress, by name
+    this.effects = null; // decoded effects
+    this.engines = {}; // decoded engines by car id
+    this.voices = new Map(); // racer -> EngineVoice
+    this.loops = {};
+    this.shots = new Set(); // one-time sounds that are still ringing
+    this.active = false;
+    this.lastImpactAt = -1;
+    this.lastBumpAt = -1;
+    this.lastScreechAt = -10;
+    this.lastBoostAt = -10;
+    this.wasDrifting = 0;
+    this.lastThrottle = 0;
+    this.passedAt = new WeakMap();
 
-    this.waves = {};
-    this.activeCarId = null;
-
-    this.oscA = null;
-    this.oscB = null;
-    this.oscSub = null;
-    this.engineBodyEQ = null;
-    this.engineFilter = null;
-    this.engineGain = null;
-    this.rumbleLfo = null;
-    this.rumbleDepth = null;
-
-    this.intakeFilter = null;
-    this.intakeGain = null;
-
-    this.turboOsc = null;
-    this.turboGain = null;
-
-    this.tireFilterA = null;
-    this.tireFilterB = null;
-    this.tireGain = null;
-
-    this.nitroFilter = null;
-    this.nitroGain = null;
-
-    this.roadFilter = null;
-    this.roadGain = null;
-
-    this.gravelFilter = null;
-    this.gravelGain = null;
-
-    this.noiseBuffer = null;
-    this.lastImpactAt = 0;
-    this.lastPopAt = 0;
-    this.lastGear = 1;
-    this.prevThrottle = 0;
-    this.smoothedRpm = 0;
-    this.activeState = false;
+    document.addEventListener('visibilitychange', () => {
+      if (!this.ctx) return;
+      if (document.hidden) this.ctx.suspend().catch(() => {});
+      else this.ctx.resume().catch(() => {});
+    });
   }
 
-  unlock() {
-    if (this.ready) {
-      if (this.ctx && this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => {});
-      }
+  // Download everything in the background. Until it arrives the game is simply quiet.
+  preload() {
+    if (this.files) return;
+    const get = (url) => fetch(url).then((r) => {
+      if (!r.ok) throw new Error(`${r.status} for ${url}`);
+      return r.arrayBuffer();
+    });
+    this.files = { effects: get(EFFECTS_URL) };
+    for (const id in ENGINES) this.files[id] = get(ENGINES[id].url);
+    for (const name in this.files) this.files[name].catch((err) => console.warn('Sound not available:', err.message));
+  }
+
+  // Browsers only allow sound after a click, tap or key press
+  unlock(ctx = null) {
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended' && !document.hidden) this.ctx.resume().catch(() => {});
       return;
     }
-
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
+    if (!ctx && !AudioCtx) return;
+    this.ctx = ctx ?? new AudioCtx();
+    if (!ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
 
-    this.ctx = new AudioCtx();
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
-
-    // Master limiter prevents distortion when nitro + engine + collisions stack
-    this.limiter = this.ctx.createDynamicsCompressor();
-    this.limiter.threshold.value = -8;
-    this.limiter.knee.value = 14;
-    this.limiter.ratio.value = 6;
-    this.limiter.attack.value = 0.004;
-    this.limiter.release.value = 0.12;
-
+    // Keeps crashes, engines and tires from distorting when they all come together
+    this.output = this.ctx.createDynamicsCompressor();
+    this.output.threshold.value = -9;
+    this.output.knee.value = 8;
+    this.output.ratio.value = 9;
+    this.output.attack.value = 0.004;
+    this.output.release.value = 0.16;
     this.master = this.ctx.createGain();
-    this.master.gain.value = this.muted ? 0 : 0.72;
-    this.limiter.connect(this.master).connect(this.ctx.destination);
+    this.master.gain.value = this.muted ? 0 : MASTER_LEVEL;
+    this.output.connect(this.master).connect(this.ctx.destination);
 
-    // Pre-generate 2s warm pink-textured noise buffer
-    const len = this.ctx.sampleRate * 2;
-    this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const data = this.noiseBuffer.getChannelData(0);
-    let b0 = 0, b1 = 0, b2 = 0;
-    for (let i = 0; i < len; i++) {
-      const white = Math.random() * 2 - 1;
-      b0 = 0.997 * b0 + white * 0.029;
-      b1 = 0.985 * b1 + white * 0.032;
-      b2 = 0.950 * b2 + white * 0.048;
-      data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + white * 0.22) * 1.9));
-    }
-
-    // Custom multi-cylinder combustion waveforms per car
-    this.waves = {
-      viper: createEngineWave(this.ctx, 'viper'),
-      apex911: createEngineWave(this.ctx, 'apex911'),
-      valkyrie: createEngineWave(this.ctx, 'valkyrie'),
-    };
-
-    // --- ENGINE CORE (Dual Exhaust Banks + Harmonic Growl + Tube Saturator) ---
-    const shaper = this.ctx.createWaveShaper();
-    shaper.curve = makeSoftClipCurve(2.35);
-    shaper.oversample = '2x';
-
-    // Warm chest/midrange EQ boost so engine punches clearly on laptop & phone speakers!
-    this.engineBodyEQ = this.ctx.createBiquadFilter();
-    this.engineBodyEQ.type = 'peaking';
-    this.engineBodyEQ.frequency.value = 410;
-    this.engineBodyEQ.Q.value = 1.0;
-    this.engineBodyEQ.gain.value = 6.5;
-
-    this.engineFilter = this.ctx.createBiquadFilter();
-    this.engineFilter.type = 'lowpass';
-    this.engineFilter.frequency.value = 720;
-    this.engineFilter.Q.value = 1.1;
-
-    this.engineGain = this.ctx.createGain();
-    this.engineGain.gain.value = 0;
-
-    this.oscA = this.ctx.createOscillator();
-    this.oscA.setPeriodicWave(this.waves.viper);
-    this.oscA.frequency.value = 78;
-
-    this.oscB = this.ctx.createOscillator();
-    this.oscB.setPeriodicWave(this.waves.viper);
-    this.oscB.frequency.value = 156;
-
-    this.oscSub = this.ctx.createOscillator();
-    this.oscSub.type = 'triangle';
-    this.oscSub.frequency.value = 39;
-
-    // Slight uneven cylinder firing tremor
-    this.rumbleLfo = this.ctx.createOscillator();
-    this.rumbleLfo.type = 'sine';
-    this.rumbleLfo.frequency.value = 21;
-    this.rumbleDepth = this.ctx.createGain();
-    this.rumbleDepth.gain.value = 3.2;
-    this.rumbleLfo.connect(this.rumbleDepth);
-    this.rumbleDepth.connect(this.oscA.frequency);
-
-    const gA = this.ctx.createGain(); gA.gain.value = 0.62;
-    const gB = this.ctx.createGain(); gB.gain.value = 0.34;
-    const gSub = this.ctx.createGain(); gSub.gain.value = 0.42;
-
-    this.oscA.connect(gA).connect(shaper);
-    this.oscB.connect(gB).connect(shaper);
-    this.oscSub.connect(gSub).connect(shaper);
-    shaper.connect(this.engineBodyEQ).connect(this.engineFilter).connect(this.engineGain).connect(this.limiter);
-
-    this.oscA.start();
-    this.oscB.start();
-    this.oscSub.start();
-    this.rumbleLfo.start();
-
-    // --- INTAKE / EXHAUST AIR GROWL ---
-    const intakeSrc = this.ctx.createBufferSource();
-    intakeSrc.buffer = this.noiseBuffer;
-    intakeSrc.loop = true;
-    this.intakeFilter = this.ctx.createBiquadFilter();
-    this.intakeFilter.type = 'bandpass';
-    this.intakeFilter.frequency.value = 540;
-    this.intakeFilter.Q.value = 1.4;
-    this.intakeGain = this.ctx.createGain();
-    this.intakeGain.gain.value = 0;
-    intakeSrc.connect(this.intakeFilter).connect(this.intakeGain).connect(this.limiter);
-    intakeSrc.start();
-
-    // --- SUBTLE TURBO SPOOL ---
-    this.turboOsc = this.ctx.createOscillator();
-    this.turboOsc.type = 'sine';
-    this.turboOsc.frequency.value = 1200;
-    this.turboGain = this.ctx.createGain();
-    this.turboGain.gain.value = 0;
-    this.turboOsc.connect(this.turboGain).connect(this.limiter);
-    this.turboOsc.start();
-
-    // --- REALISTIC TIRE SCRUB / DRIFT ---
-    const tireSrc = this.ctx.createBufferSource();
-    tireSrc.buffer = this.noiseBuffer;
-    tireSrc.loop = true;
-    this.tireFilterA = this.ctx.createBiquadFilter();
-    this.tireFilterA.type = 'bandpass';
-    this.tireFilterA.frequency.value = 980;
-    this.tireFilterA.Q.value = 3.2;
-    this.tireFilterB = this.ctx.createBiquadFilter();
-    this.tireFilterB.type = 'bandpass';
-    this.tireFilterB.frequency.value = 1680;
-    this.tireFilterB.Q.value = 4.0;
-    this.tireGain = this.ctx.createGain();
-    this.tireGain.gain.value = 0;
-    tireSrc.connect(this.tireFilterA).connect(this.tireGain);
-    tireSrc.connect(this.tireFilterB).connect(this.tireGain);
-    this.tireGain.connect(this.limiter);
-    tireSrc.start();
-
-    // --- NITRO AFTERBURNER ROAR ---
-    const nitroSrc = this.ctx.createBufferSource();
-    nitroSrc.buffer = this.noiseBuffer;
-    nitroSrc.loop = true;
-    this.nitroFilter = this.ctx.createBiquadFilter();
-    this.nitroFilter.type = 'bandpass';
-    this.nitroFilter.frequency.value = 480;
-    this.nitroFilter.Q.value = 0.7;
-    this.nitroGain = this.ctx.createGain();
-    this.nitroGain.gain.value = 0;
-    nitroSrc.connect(this.nitroFilter).connect(this.nitroGain).connect(this.limiter);
-    nitroSrc.start();
-
-    // --- ROAD / WIND RUSH ---
-    const roadSrc = this.ctx.createBufferSource();
-    roadSrc.buffer = this.noiseBuffer;
-    roadSrc.loop = true;
-    this.roadFilter = this.ctx.createBiquadFilter();
-    this.roadFilter.type = 'lowpass';
-    this.roadFilter.frequency.value = 340;
-    this.roadGain = this.ctx.createGain();
-    this.roadGain.gain.value = 0;
-    roadSrc.connect(this.roadFilter).connect(this.roadGain).connect(this.limiter);
-    roadSrc.start();
-
-    // --- GRAVEL / OFF-ROAD CRUNCH ---
-    const gravSrc = this.ctx.createBufferSource();
-    gravSrc.buffer = this.noiseBuffer;
-    gravSrc.loop = true;
-    this.gravelFilter = this.ctx.createBiquadFilter();
-    this.gravelFilter.type = 'bandpass';
-    this.gravelFilter.frequency.value = 1100;
-    this.gravelFilter.Q.value = 0.9;
-    this.gravelGain = this.ctx.createGain();
-    this.gravelGain.gain.value = 0;
-    gravSrc.connect(this.gravelFilter).connect(this.gravelGain).connect(this.limiter);
-    gravSrc.start();
-
-    this.activeCarId = 'viper';
-    this.ready = true;
-  }
-
-  setCarProfile(carId) {
-    if (!this.ready || !this.waves[carId] || this.activeCarId === carId) return;
-    this.activeCarId = carId;
-    this.oscA.setPeriodicWave(this.waves[carId]);
-    this.oscB.setPeriodicWave(this.waves[carId]);
+    this.preload();
+    this.ready = Promise.allSettled(
+      Object.entries(this.files).map(async ([name, file]) => {
+        const buffer = await this.ctx.decodeAudioData(await file);
+        if (name === 'effects') {
+          this.effects = buffer;
+          for (const loop of ['skid', 'nitroLoop', 'curb', 'gravel', 'wind', 'crowd']) this.#startLoop(loop);
+        } else {
+          this.engines[name] = buffer;
+        }
+      })
+    );
   }
 
   setMuted(muted) {
     this.muted = muted;
-    if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(muted ? 0 : 0.72, this.ctx.currentTime, 0.03);
-    }
+    if (this.ctx) this.master.gain.setTargetAtTime(muted ? 0 : MASTER_LEVEL, this.ctx.currentTime, 0.03);
   }
 
   toggleMute() {
@@ -284,286 +218,275 @@ export class SoundEngine {
     return this.muted;
   }
 
-  playShiftBrap() {
-    if (!this.ready || !this.ctx || this.muted || !this.activeState) return;
-    const t = this.ctx.currentTime;
-    // Crisp dual-clutch exhaust "brap/pop"
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(145, t);
-    osc.frequency.exponentialRampToValueAtTime(58, t + 0.09);
-    g.gain.setValueAtTime(0.24, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
-    osc.connect(g).connect(this.limiter);
-    osc.start(t);
-    osc.stop(t + 0.12);
-
-    const n = this.ctx.createBufferSource();
-    n.buffer = this.noiseBuffer;
-    const f = this.ctx.createBiquadFilter();
-    f.type = 'bandpass';
-    f.frequency.value = 620;
-    f.Q.value = 1.2;
-    const ng = this.ctx.createGain();
-    ng.gain.setValueAtTime(0.2, t);
-    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
-    n.connect(f).connect(ng).connect(this.limiter);
-    n.start(t);
-    n.stop(t + 0.09);
+  #startLoop(name) {
+    const [start, length] = EFFECTS[name];
+    const source = this.ctx.createBufferSource();
+    source.buffer = this.effects;
+    source.loop = true;
+    source.loopStart = start;
+    source.loopEnd = start + length;
+    const gain = this.ctx.createGain();
+    gain.gain.value = 0;
+    source.connect(gain).connect(this.output);
+    source.start(0, start);
+    this.loops[name] = { gain: gain.gain, rate: source.playbackRate };
   }
 
-  playExhaustPop() {
-    if (!this.ready || !this.ctx || this.muted || !this.activeState) return;
-    const now = performance.now();
-    if (now - this.lastPopAt < 180) return;
-    this.lastPopAt = now;
+  #loop(name, volume, tau = 0.06, rate = 1) {
+    const loop = this.loops[name];
+    if (!loop) return;
     const t = this.ctx.currentTime;
-    const n = this.ctx.createBufferSource();
-    n.buffer = this.noiseBuffer;
-    const f = this.ctx.createBiquadFilter();
-    f.type = 'lowpass';
-    f.frequency.value = 920 + Math.random() * 520;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.18, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
-    n.connect(f).connect(g).connect(this.limiter);
-    n.start(t);
-    n.stop(t + 0.07);
+    glide(loop.gain, volume < 0.002 ? 0 : volume, tau, t);
+    if (volume > 0) glide(loop.rate, rate, 0.08, t);
   }
 
-  silenceCar() {
-    this.activeState = false;
-    if (!this.ready || !this.ctx) return;
-    const t = this.ctx.currentTime;
-    this.engineGain.gain.setTargetAtTime(0, t, 0.06);
-    this.intakeGain.gain.setTargetAtTime(0, t, 0.06);
-    this.turboGain.gain.setTargetAtTime(0, t, 0.06);
-    this.tireGain.gain.setTargetAtTime(0, t, 0.06);
-    this.nitroGain.gain.setTargetAtTime(0, t, 0.06);
-    this.roadGain.gain.setTargetAtTime(0, t, 0.06);
-    this.gravelGain.gain.setTargetAtTime(0, t, 0.06);
+  // Play a recording once
+  #play(name, volume, { rate = 1, delay = 0, pan = 0, panTo = pan, panTime = 0 } = {}) {
+    if (!this.effects || this.muted) return;
+    const [start, length] = EFFECTS[name];
+    const t = this.ctx.currentTime + delay;
+    const source = this.ctx.createBufferSource();
+    source.buffer = this.effects;
+    source.playbackRate.value = rate;
+    const gain = this.ctx.createGain();
+    gain.gain.value = volume;
+    source.connect(gain);
+    if ((pan || panTo) && this.ctx.createStereoPanner) {
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.setValueAtTime(pan, t);
+      if (panTime) panner.pan.linearRampToValueAtTime(panTo, t + panTime);
+      gain.connect(panner).connect(this.output);
+    } else {
+      gain.connect(this.output);
+    }
+    source.start(t, start, length);
+    this.shots.add(gain.gain);
+    source.onended = () => this.shots.delete(gain.gain);
   }
 
-  updateEngine({ active, speedRatio, rpm, throttle, driftIntensity, boosting, onCurb, offRoad = false, carId = 'viper' }) {
-    if (!this.ready || !this.ctx) return;
-    if (!active) {
-      this.silenceCar();
-      return;
+  // Unburnt fuel banging in the hot exhaust
+  #backfire(count, volume) {
+    let delay = 0.02;
+    for (let i = 0; i < count; i++) {
+      this.#play(`pop${Math.floor(Math.random() * 4)}`, volume * (0.45 + Math.random() * 0.55), { rate: 0.75 + Math.random() * 0.45, delay });
+      delay += 0.05 + Math.random() * 0.13;
     }
+  }
 
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+  #voiceFor(racer) {
+    let voice = this.voices.get(racer);
+    if (!voice || voice.carId !== racer.spec.id) {
+      const buffer = this.engines[racer.spec.id];
+      if (!buffer) return null;
+      voice = new EngineVoice(this.ctx, buffer, ENGINES[racer.spec.id].loops, this.output, racer.isPlayer ? 1 : 2);
+      voice.carId = racer.spec.id;
+      this.voices.set(racer, voice);
     }
+    return voice;
+  }
 
-    this.activeState = true;
-    this.setCarProfile(carId);
+  // Cars change between races: free the engines nobody drives any more
+  #dropOldVoices(racers) {
+    for (const [racer, voice] of this.voices) {
+      if (racers.includes(racer) && voice.carId === racer.spec.id) continue;
+      const t = this.ctx.currentTime;
+      voice.silence(t, 0.05);
+      for (const loop of voice.loops) loop.source.stop(t + 0.4);
+      setTimeout(() => (voice.pan ?? voice.level).disconnect(), 600);
+      this.voices.delete(racer);
+    }
+  }
+
+  // Called every frame on the grid and while racing.
+  // `racing`: cars are in gear, `crowd`: 0..1, how close the grandstands at the start line are
+  update(dt, { racing, player, throttle, racers, traffic, camera, crowd }) {
+    if (!this.ctx) return;
     const t = this.ctx.currentTime;
+    this.active = true;
+    if (this.voices.size) this.#dropOldVoices(racers);
 
-    // Virtual 6-speed gear shifts -> crisp DSG upshift brap & exhaust overrun pop!
-    const gear = Math.min(6, Math.max(1, Math.ceil(speedRatio * 6)));
-    if (gear > this.lastGear && speedRatio > 0.16 && throttle > 0.4) {
-      this.playShiftBrap();
+    // Where the listener is and which way is right
+    const m = camera.matrixWorld.elements;
+    const right = { x: m[0], z: m[2] };
+    const ear = { x: m[12], z: m[14] };
+    const speed = Math.abs(player.forwardSpeed);
+    const ratio = speed / player.spec.topSpeed;
+
+    const voice = this.#voiceFor(player);
+    if (voice) {
+      const { drive } = voice;
+      const shifted = drive.update(dt, ratio, throttle, racing, player.boosting);
+      voice.update(t, racing ? 0.75 : 0.5);
+      if (shifted > 0 && throttle > 0.4) this.#backfire(1, 0.4);
+      if (racing && this.lastThrottle > 0.6 && throttle < 0.15 && drive.rpm > 0.6) this.#backfire(2 + Math.floor(Math.random() * 3), 0.45);
+      if (!racing && this.lastThrottle > 0.6 && throttle < 0.15 && drive.rpm > 0.6) this.#backfire(2, 0.35);
     }
-    if (this.prevThrottle > 0.65 && throttle < 0.15 && speedRatio > 0.35) {
-      this.playExhaustPop();
+    this.lastThrottle = throttle;
+
+    racers.forEach((r, i) => {
+      if (r === player) return;
+      const other = this.#voiceFor(r);
+      if (!other) return;
+      const dx = r.pos.x - ear.x;
+      const dz = r.pos.z - ear.z;
+      const distance = Math.max(1, Math.hypot(dx, dz));
+      const pace = r.forwardSpeed;
+      // On the grid everybody plays with the throttle
+      const blip = Math.sin(t * 1.9 + i * 2.4) + Math.sin(t * 3.3 + i * 4.1) > 0.75 ? 1 : 0;
+      const pushing = pace > (other.lastPace ?? 0) - 2 * dt ? 1 : 0.15;
+      other.lastPace = pace;
+      other.drive.update(dt, Math.abs(pace) / r.spec.topSpeed, racing ? pushing : blip, racing);
+      const near = 1 - smoothstep(distance, HEARING_RANGE * 0.4, HEARING_RANGE);
+      // Approaching cars sound higher, departing cars lower
+      const away = ((Math.sin(r.yaw) * pace - Math.sin(player.yaw) * player.forwardSpeed) * dx + (Math.cos(r.yaw) * pace - Math.cos(player.yaw) * player.forwardSpeed) * dz) / distance;
+      const doppler = clamp(343 / (343 + away), 0.82, 1.22);
+      const pan = clamp((dx * right.x + dz * right.z) / distance, -1, 1) * 0.8;
+      other.update(t, (0.55 * near) / (1 + (distance / 13) ** 2), doppler, pan);
+    });
+
+    if (racing) {
+      // Tires
+      const slide = player.offRoad || speed < 6 ? 0 : player.driftIntensity;
+      this.#loop('skid', smoothstep(slide, 0.1, 0.9) * 0.5, 0.05, 0.86 + ratio * 0.22);
+      if (slide > 0.45 && this.wasDrifting <= 0.45 && t - this.lastScreechAt > 2.2) {
+        this.lastScreechAt = t;
+        this.#play('screech', 0.3, { rate: 0.92 + Math.random() * 0.16 });
+      }
+      this.wasDrifting = slide;
+      this.#loop('curb', player.onCurb && speed > 5 ? 0.75 * smoothstep(ratio, 0.05, 0.6) : 0, 0.03, 0.65 + ratio * 0.75);
+      this.#loop('gravel', player.offRoad && speed > 2 ? 0.75 * smoothstep(ratio, 0, 0.4) : 0, 0.06, 0.75 + ratio * 0.5);
+      // Air
+      this.#loop('wind', 0.42 * ratio * ratio, 0.15, 0.8 + ratio * 0.35);
+      if (player.boosting) {
+        // The boost can flicker when the bottle is almost empty
+        if (t - this.lastBoostAt > 0.8) this.#play('nitro', 0.6);
+        this.lastBoostAt = t;
+      }
+      this.#loop('nitroLoop', player.boosting ? 0.42 : 0, player.boosting ? 0.25 : 0.12, 0.95 + ratio * 0.2);
+      this.#passTraffic(player, traffic, t);
     }
-    this.lastGear = gear;
-    this.prevThrottle = throttle;
+    this.#loop('crowd', racing ? 0.32 * crowd : 0.3, 0.5);
+  }
 
-    // Smooth RPM inertia
-    this.smoothedRpm += (rpm - this.smoothedRpm) * 0.18;
+  // Everyday traffic is only heard when it rushes past. The sound starts early enough
+  // for its loudest moment to match the moment of passing.
+  #passTraffic(player, traffic, t) {
+    const fx = Math.sin(player.yaw);
+    const fz = Math.cos(player.yaw);
+    for (const v of traffic) {
+      const dx = v.pos.x - player.pos.x;
+      const dz = v.pos.z - player.pos.z;
+      const ahead = dx * fx + dz * fz;
+      if (ahead < 0 || ahead > 130) continue;
+      const side = -dx * fz + dz * fx; // > 0: on the right
+      if (Math.abs(side) > 11 || t - (this.passedAt.get(v) ?? -10) < 5) continue;
+      const along = v.wrecked ? 0 : (v.speed || 0) * (Math.sin(v.yaw) * fx + Math.cos(v.yaw) * fz);
+      const closing = player.forwardSpeed - along;
+      if (closing < 12) continue;
+      const rate = clamp(0.75 + closing / 90, 0.8, 1.6);
+      if (ahead / closing > PASS_PEAK / rate) continue;
+      this.passedAt.set(v, t);
+      const pan = clamp(side / 4, -1, 1) * 0.75;
+      this.#play('pass', 1 * (1 - Math.abs(side) / 16), { rate, pan: pan * 0.25, panTo: pan, panTime: PASS_PEAK / rate });
+    }
+  }
 
-    // Car-specific tuning (pitch range sits right in audible laptop/phone speaker sweet spot!)
-    const baseIdle = carId === 'valkyrie' ? 68 : carId === 'apex911' ? 88 : 78;
-    const revSpan = carId === 'valkyrie' ? 118 : carId === 'apex911' ? 152 : 134;
-    const secondMult = carId === 'valkyrie' ? 1.503 : carId === 'apex911' ? 2.008 : 1.994;
-
-    const fBase = baseIdle + this.smoothedRpm * revSpan + speedRatio * 28 + (boosting ? 26 : 0);
-    this.oscA.frequency.setTargetAtTime(fBase, t, 0.035);
-    this.oscB.frequency.setTargetAtTime(fBase * secondMult, t, 0.035);
-    this.oscSub.frequency.setTargetAtTime(fBase * 0.5, t, 0.035);
-    this.rumbleLfo.frequency.setTargetAtTime(16 + this.smoothedRpm * 22, t, 0.05);
-
-    // Filter opens dramatically on full throttle for visceral acceleration roar!
-    const cutoff = 560 + throttle * 680 + this.smoothedRpm * 980 + (boosting ? 650 : 0);
-    this.engineFilter.frequency.setTargetAtTime(cutoff, t, 0.04);
-
-    // Curb rumble strip rapid thump
-    const curbPulse = onCurb && speedRatio > 0.08 ? Math.sin(t * 72) * 0.055 : 0;
-
-    // Strong, exciting, balanced engine loudness
-    const eVol = 0.18 + throttle * 0.22 + this.smoothedRpm * 0.12 + (boosting ? 0.08 : 0) + curbPulse;
-    this.engineGain.gain.setTargetAtTime(Math.max(0.06, eVol), t, 0.04);
-
-    // Throaty induction intake air roar
-    this.intakeFilter.frequency.setTargetAtTime(380 + this.smoothedRpm * 860 + throttle * 300, t, 0.05);
-    this.intakeGain.gain.setTargetAtTime(throttle * (0.09 + this.smoothedRpm * 0.09) + (boosting ? 0.07 : 0), t, 0.05);
-
-    // Silky turbo spool shimmer under boost/full throttle
-    const spoolLevel = Math.max(0, (throttle * 0.55 + (boosting ? 0.65 : 0)) * speedRatio);
-    this.turboOsc.frequency.setTargetAtTime(1050 + this.smoothedRpm * 1350 + (boosting ? 500 : 0), t, 0.07);
-    this.turboGain.gain.setTargetAtTime(spoolLevel * (carId === 'valkyrie' ? 0.015 : 0.032), t, 0.08);
-
-    // Realistic tire slip/drift scrub
-    const slideVol = Math.min(0.24, driftIntensity * 0.24) * (speedRatio > 0.12 ? 1 : 0);
-    this.tireGain.gain.setTargetAtTime(slideVol, t, 0.04);
-    this.tireFilterA.frequency.setTargetAtTime(860 + speedRatio * 340, t, 0.06);
-    this.tireFilterB.frequency.setTargetAtTime(1520 + speedRatio * 480, t, 0.06);
-
-    // Nitro afterburner jet roar
-    this.nitroFilter.frequency.setTargetAtTime(boosting ? 460 + speedRatio * 560 : 280, t, 0.06);
-    this.nitroGain.gain.setTargetAtTime(boosting ? 0.34 : 0, t, 0.06);
-
-    // Rolling road & speed wind rush
-    this.roadFilter.frequency.setTargetAtTime(220 + speedRatio * 680, t, 0.08);
-    this.roadGain.gain.setTargetAtTime(speedRatio * 0.16, t, 0.08);
-
-    // Off-road gravel crunch
-    this.gravelGain.gain.setTargetAtTime(offRoad && speedRatio > 0.06 ? Math.min(0.22, speedRatio * 0.28) : 0, t, 0.05);
+  // Everything off, for menus, pause and replay
+  silence(tau = 0.08) {
+    this.active = false;
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    for (const voice of this.voices.values()) {
+      voice.silence(t, tau);
+      voice.drive.reset();
+    }
+    this.loops.crowd?.gain.cancelScheduledValues(t);
+    for (const name in this.loops) this.#loop(name, 0, tau);
+    for (const shot of this.shots) shot.setTargetAtTime(0, t, 0.15);
+    this.wasDrifting = 0;
+    this.lastThrottle = 0;
   }
 
   playBeep(finalGo = false) {
-    if (!this.ready || !this.ctx || this.muted) return;
+    if (!this.ctx || this.muted) return;
+    this.#tone(finalGo ? 1320 : 660, 0.16, finalGo ? 0.75 : 0.22);
+    if (finalGo) this.#play('cheer', 0.3);
+  }
+
+  // Steady electronic tone like the ones used at real starts
+  #tone(hz, volume, length) {
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(finalGo ? 880 : 440, t);
-    if (finalGo) {
-      osc.frequency.exponentialRampToValueAtTime(1174, t + 0.2);
-    }
-    gain.gain.setValueAtTime(0.001, t);
-    gain.gain.linearRampToValueAtTime(finalGo ? 0.28 : 0.18, t + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + (finalGo ? 0.42 : 0.18));
-    osc.connect(gain).connect(this.limiter);
+    osc.frequency.value = hz;
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(volume, t + 0.008);
+    gain.gain.setValueAtTime(volume, t + length - 0.05);
+    gain.gain.linearRampToValueAtTime(0, t + length);
+    osc.connect(gain).connect(this.output);
     osc.start(t);
-    osc.stop(t + (finalGo ? 0.46 : 0.2));
+    osc.stop(t + length);
+  }
+
+  // Wheelspin when the lights go out
+  playLaunch() {
+    if (this.ctx) this.#play('launch', 0.5);
+  }
+
+  playBoostKick() {
+    if (!this.ctx || !this.active) return;
+    this.#play('nitro', 0.4, { rate: 1.15 });
+    this.#backfire(2, 0.4);
   }
 
   playImpact(strength = 0.6, isHeavy = false) {
-    if (!this.ready || !this.ctx || this.muted || !this.activeState) return;
-    const now = performance.now();
-    if (now - this.lastImpactAt < 110) return;
-    this.lastImpactAt = now;
-
+    if (!this.ctx || !this.active) return;
     const t = this.ctx.currentTime;
-    const s = Math.min(1, Math.max(0.2, strength));
-
-    // Heavy body thud
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(isHeavy ? 175 : 145 + s * 45, t);
-    osc.frequency.exponentialRampToValueAtTime(28, t + (isHeavy ? 0.32 : 0.2));
-    g.gain.setValueAtTime((isHeavy ? 0.56 : 0.42) * s, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + (isHeavy ? 0.34 : 0.22));
-    osc.connect(g).connect(this.limiter);
-    osc.start(t);
-    osc.stop(t + 0.36);
-
-    // Metallic crunch & debris shatter burst on heavy crashes
-    const n = this.ctx.createBufferSource();
-    n.buffer = this.noiseBuffer;
-    const f = this.ctx.createBiquadFilter();
-    f.type = 'bandpass';
-    f.frequency.value = isHeavy ? 1450 : 950 * s + 380;
-    f.Q.value = isHeavy ? 0.85 : 1.2;
-    const ng = this.ctx.createGain();
-    ng.gain.setValueAtTime((isHeavy ? 0.44 : 0.28) * s, t);
-    ng.gain.exponentialRampToValueAtTime(0.001, t + (isHeavy ? 0.28 : 0.14));
-    n.connect(f).connect(ng).connect(this.limiter);
-    n.start(t);
-    n.stop(t + 0.3);
+    // Contact in quick succession means sliding along something
+    const sliding = t - this.lastBumpAt < 0.4;
+    this.lastBumpAt = t;
+    if (!isHeavy && t - this.lastImpactAt < (sliding ? 0.55 : 0.12)) return;
+    this.lastImpactAt = t;
+    const s = clamp(strength, 0.12, 1);
+    const rate = 0.9 + Math.random() * 0.2;
+    if (isHeavy) this.#play('crashHeavy', 0.55 + 0.45 * s, { rate });
+    else if (s > 0.42) this.#play('crash', 0.45 + 0.55 * s, { rate });
+    else if (sliding) this.#play('scrape', 0.2 + 0.6 * s, { rate });
+    else this.#play('bump', 0.2 + 0.9 * s, { rate });
   }
 
+  // A trackside bell: one stroke per lap, three for the last one
   playLapChime(finalLap = false) {
-    if (!this.ready || !this.ctx || this.muted) return;
-    const notes = finalLap ? [523.25, 659.25, 783.99, 1046.5] : [523.25, 659.25, 783.99];
-    const t0 = this.ctx.currentTime;
-    notes.forEach((freq, i) => {
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.value = freq;
-      const t = t0 + i * 0.08;
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.22, t + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
-      osc.connect(g).connect(this.limiter);
-      osc.start(t);
-      osc.stop(t + 0.32);
-    });
+    if (!this.ctx || this.muted) return;
+    const strokes = finalLap ? 3 : 1;
+    // Partials of a struck bell: [pitch, loudness, ring time]
+    const partials = [[0.5, 0.35, 1.6], [1, 1, 1.3], [1.19, 0.6, 1], [1.5, 0.35, 0.8], [2, 0.55, 0.7], [2.74, 0.25, 0.45], [3.76, 0.15, 0.25]];
+    for (let i = 0; i < strokes; i++) {
+      const t = this.ctx.currentTime + i * 0.28;
+      for (const [ratio, level, ring] of partials) {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.frequency.value = 784 * ratio;
+        gain.gain.setValueAtTime(0, t);
+        gain.gain.linearRampToValueAtTime(0.055 * level, t + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + ring);
+        osc.connect(gain).connect(this.output);
+        osc.start(t);
+        osc.stop(t + ring);
+      }
+    }
   }
 
-  playFinishFanfare(won = false) {
-    if (!this.ready || !this.ctx || this.muted) return;
-    const t0 = this.ctx.currentTime;
-    if (won) {
-      // Grand-Prix Champion brassy triad fanfare + rising stadium crowd cheer swell!
-      const melody = [
-        [523.25, 0.00, 0.16],
-        [659.25, 0.12, 0.16],
-        [783.99, 0.24, 0.18],
-        [1046.5, 0.38, 0.65],
-        [1318.5, 0.56, 0.90],
-      ];
-      melody.forEach(([freq, delay, dur]) => {
-        const osc = this.ctx.createOscillator();
-        const osc2 = this.ctx.createOscillator();
-        const g = this.ctx.createGain();
-        osc.type = 'triangle';
-        osc2.type = 'sine';
-        osc.frequency.value = freq;
-        osc2.frequency.value = freq * 1.5;
-        const t = t0 + delay;
-        g.gain.setValueAtTime(0.001, t);
-        g.gain.linearRampToValueAtTime(0.24, t + 0.03);
-        g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-        const subG = this.ctx.createGain();
-        subG.gain.value = 0.25;
-        osc.connect(g);
-        osc2.connect(subG).connect(g);
-        g.connect(this.limiter);
-        osc.start(t);
-        osc2.start(t);
-        osc.stop(t + dur + 0.05);
-        osc2.stop(t + dur + 0.05);
-      });
-
-      // Stadium crowd cheer swell (bandpassed pink noise)
-      const cheer = this.ctx.createBufferSource();
-      cheer.buffer = this.noiseBuffer;
-      cheer.loop = true;
-      const cf = this.ctx.createBiquadFilter();
-      cf.type = 'bandpass';
-      cf.frequency.setValueAtTime(750, t0);
-      cf.frequency.linearRampToValueAtTime(1180, t0 + 0.8);
-      cf.frequency.linearRampToValueAtTime(820, t0 + 2.6);
-      cf.Q.value = 0.85;
-      const cg = this.ctx.createGain();
-      cg.gain.setValueAtTime(0.001, t0);
-      cg.gain.linearRampToValueAtTime(0.22, t0 + 0.35);
-      cg.gain.exponentialRampToValueAtTime(0.001, t0 + 2.8);
-      cheer.connect(cf).connect(cg).connect(this.limiter);
-      cheer.start(t0);
-      cheer.stop(t0 + 2.9);
-      return;
-    }
-
-    const notes = [440, 523.25, 659.25, 587.33];
-    notes.forEach((freq, i) => {
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.value = freq;
-      const t = t0 + i * 0.11;
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.24, t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.56);
-      osc.connect(g).connect(this.limiter);
-      osc.start(t);
-      osc.stop(t + 0.58);
-    });
+  // The grandstands react to the finish
+  playFinish(won = false) {
+    if (!this.ctx) return;
+    this.#play('cheer', won ? 0.95 : 0.5);
+    if (won) this.#play('cheer', 0.6, { rate: 0.94, delay: 2.6 });
+    const crowd = this.loops.crowd?.gain;
+    if (!crowd) return;
+    const t = this.ctx.currentTime;
+    crowd.setTargetAtTime(won ? 0.55 : 0.35, t, 0.4);
+    crowd.setTargetAtTime(0.1, t + 7, 2.5);
+    crowd.goal = 0.1;
   }
 }

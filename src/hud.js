@@ -1,3 +1,5 @@
+import { gearFor, revsIn } from './gearbox.js';
+
 export function formatTime(sec) {
   if (sec === null || sec === undefined || Number.isNaN(sec)) return '--:--.--';
   const mins = Math.floor(sec / 60);
@@ -175,10 +177,9 @@ export class HudController {
     const kmh = Math.round(Math.abs(player.forwardSpeed) * 3.6);
     const maxKmh = Math.round(player.spec.topSpeed * 3.6);
     const ratio = Math.min(1, kmh / Math.max(1, maxKmh));
-    const gear = kmh < 5 ? 'N' : Math.min(6, Math.max(1, Math.ceil((kmh / Math.max(1, maxKmh)) * 6)));
-    const rpm = player.forwardSpeed < -1
-      ? Math.min(1, Math.abs(player.forwardSpeed) / 18)
-      : Math.min(1, ((ratio * 6) % 1) * 0.72 + ratio * 0.28 + (player.boosting ? 0.12 : 0));
+    this.gear = gearFor(ratio, this.gear);
+    const gear = kmh < 5 ? 'N' : this.gear;
+    const rpm = Math.min(1, Math.max(0.1, revsIn(this.gear, ratio)) + (player.boosting ? 0.03 : 0));
 
     this._setText('pos', this.elPos, String(player.rank));
     this._setText('lap', this.elLap, String(player.lap));
@@ -233,7 +234,5 @@ export class HudController {
         this.elStandings.innerHTML = html;
       }
     }
-
-    return { rpm, speedRatio: ratio };
   }
 }

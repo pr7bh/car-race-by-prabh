@@ -1,194 +1,209 @@
 import * as THREE from 'three';
 
-// Procedural animation for the race starter: a pose is a handful of angles, and the rig turns them
-// into bone rotations. Arms are aimed directly, legs use inverse kinematics so feet stay planted.
+// Plays motion-captured clips on the race starter. Two layers: whole-body movement (standing,
+// walking) and, on top of it, hand signals that only move the body above the hips. On both layers a
+// new clip fades in over whatever is playing. The head can follow a target.
 
-const RAD = Math.PI / 180;
-const DOWN = new THREE.Vector3(0, -1, 0);
-const X = new THREE.Vector3(1, 0, 0);
-const Y = new THREE.Vector3(0, 1, 0);
-const Z = new THREE.Vector3(0, 0, 1);
+const UPPER_BODY = ['spine', 'chest', 'neck', 'head', 'clavL', 'armL', 'foreL', 'handL', 'clavR', 'armR', 'foreR', 'handR'];
+const HEAD_LIMIT = 1.1; // how far the head turns away from the chest, in radians
 
-const _q = new THREE.Quaternion();
-const _q2 = new THREE.Quaternion();
+const { slerpFlat, multiplyQuaternionsFlat } = THREE.Quaternion;
+const _hips = new THREE.Quaternion();
+const _chest = new THREE.Quaternion();
+const _neck = new THREE.Quaternion();
+const _head = new THREE.Quaternion();
+const _turn = new THREE.Quaternion();
+const _part = new THREE.Quaternion();
+const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _v = new THREE.Vector3();
-const _hip = new THREE.Vector3();
-const _ankle = new THREE.Vector3();
-const _dir = new THREE.Vector3();
-const _bend = new THREE.Vector3();
-const _knee = new THREE.Vector3();
 
-// Angles in degrees, distances in meters. Arms (l = her left, r = her right): Abd raises the arm
-// from hanging down, Az swings a raised arm from the side to the front, Tw turns the elbow, El bends it.
-const NEUTRAL = {
-  lAbd: 10, lAz: 30, lTw: 0, lEl: 14, lWr: 0,
-  rAbd: 10, rAz: 30, rTw: 0, rEl: 14, rWr: 0,
-  hipX: 0, hipY: 0, hipTilt: 0, hipYaw: 0,
-  twist: 0, lean: 0, side: 0,
-  headYaw: 0, headPitch: 0,
-  stance: 0, heel: 0,
-  poleEl: 70, poleAz: -30, // direction of the flag pole: elevation, and angle from ahead to her left
-};
+const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
-export const POSES = {
-  // Weight on one leg, hand on the hip, flag resting on the shoulder
-  idle: { lAbd: 46, lAz: -8, lTw: -82, lEl: 98, rAbd: 22, rAz: 62, rTw: 12, rEl: 118, hipX: -0.03, hipTilt: 4, side: -3, poleEl: 58, poleAz: -165 },
-  walk: { lAbd: 8, lAz: 90, lEl: 18, rAbd: 22, rAz: 62, rTw: 12, rEl: 118, poleEl: 58, poleAz: -165 },
-  run: { lAbd: 10, lAz: 90, lEl: 78, rAbd: 16, rAz: 90, rEl: 84, lean: 9, poleEl: 62, poleAz: -10 },
-  // Arm straight out to the cars on her left / right
-  pointLeft: { lAbd: 84, lAz: 58, lEl: 3, rAbd: 22, rAz: 62, rTw: 12, rEl: 118, twist: 14, headYaw: 24, hipX: 0.03, hipTilt: -4, side: 3, poleEl: 58, poleAz: -165 },
-  pointRight: { rAbd: 84, rAz: 58, rEl: 3, lAbd: 46, lAz: -8, lTw: -82, lEl: 98, twist: -14, headYaw: -24, hipX: -0.03, hipTilt: 4, side: -3, poleEl: 8, poleAz: -30 },
-  // Everything up: here it comes...
-  armsUp: { lAbd: 160, lAz: 12, lEl: 6, rAbd: 162, rAz: 12, rEl: 4, lean: -7, headPitch: -4, hipY: 0.015, stance: 0.5, poleEl: 78, poleAz: -80 },
-  // ...GO! Arms slash down past the hips, deep in the knees
-  slash: { lAbd: -34, lAz: 90, lEl: 8, rAbd: -30, rAz: 90, rEl: 6, lean: 30, headPitch: -22, hipY: -0.15, stance: 0.4, heel: 10, poleEl: -28, poleAz: 172 },
-  wave: { lAbd: 46, lAz: -8, lTw: -82, lEl: 98, rAbd: 152, rAz: 10, rEl: 14, hipX: -0.03, hipTilt: 4, poleEl: 74, poleAz: -80 },
-  cheer: { lAbd: 158, lAz: 14, lEl: 22, rAbd: 158, rAz: 14, rEl: 16, lean: -5, stance: 0.4, poleEl: 76, poleAz: -80 },
-};
+// One recorded movement: joint rotations for every frame, at a constant frame rate
+class Clip {
+  constructor(animation, boneNames) {
+    const { mode, speed = 0, travel = 0 } = animation.userData;
+    this.mode = mode; // once | loop | pingpong
+    this.speed = speed; // walking speed that keeps the feet from sliding
+    this.travel = travel;
+    const tracks = {};
+    for (const track of animation.tracks) tracks[track.name] = track;
+    const { times } = tracks['spine.quaternion'];
+    this.frames = times.length;
+    this.fps = Math.round((times.length - 1) / (times[times.length - 1] - times[0]));
+    this.duration = (mode === 'loop' ? this.frames : this.frames - 1) / this.fps;
+    this.hips = tracks['hips.position']?.values ?? null;
+    this.stride = boneNames.length * 4;
+    this.pose = new Float32Array(this.frames * this.stride);
+    boneNames.forEach((name, i) => {
+      const values = tracks[`${name}.quaternion`]?.values;
+      for (let f = 0; f < this.frames; f++) {
+        const at = f * this.stride + i * 4;
+        if (values) this.pose.set(values.subarray(f * 4, f * 4 + 4), at);
+        else this.pose[at + 3] = 1;
+      }
+    });
+    // Keep the spine relative to the ground instead of the hips, so signals point where they
+    // should no matter how the hips are turned
+    const spine = boneNames.indexOf('spine') * 4;
+    const hips = boneNames.indexOf('hips') * 4;
+    for (let at = 0; at < this.pose.length; at += this.stride) {
+      multiplyQuaternionsFlat(this.pose, at + spine, this.pose, at + hips, this.pose, at + spine);
+    }
+  }
+
+  // Frame number for a time in seconds, with everything between two frames blended
+  frameAt(time) {
+    const last = this.frames - 1;
+    const f = time * this.fps;
+    if (this.mode === 'once') return THREE.MathUtils.clamp(f, 0, last);
+    if (this.mode === 'pingpong') return THREE.MathUtils.pingpong(f, last);
+    return THREE.MathUtils.euclideanModulo(f, this.frames);
+  }
+
+  sample(time, bones, pose) {
+    const f = this.frameAt(time);
+    const a = Math.floor(f) % this.frames;
+    const b = this.mode === 'loop' ? (a + 1) % this.frames : Math.min(a + 1, this.frames - 1);
+    for (const i of bones) {
+      slerpFlat(pose, i * 4, this.pose, a * this.stride + i * 4, this.pose, b * this.stride + i * 4, f - Math.floor(f));
+    }
+  }
+
+  hipAt(time, axis) {
+    const f = this.frameAt(time);
+    const a = Math.floor(f) % this.frames;
+    const b = this.mode === 'loop' ? (a + 1) % this.frames : Math.min(a + 1, this.frames - 1);
+    return THREE.MathUtils.lerp(this.hips[a * 3 + axis], this.hips[b * 3 + axis], f - Math.floor(f));
+  }
+}
 
 export class StarterRig {
-  constructor(model) {
-    this.bones = {};
-    model.traverse((o) => { if (o.isBone) this.bones[o.name] = o; });
-    this.pose = { ...NEUTRAL, ...POSES.idle };
+  constructor(model, animations) {
+    const byName = {};
+    model.traverse((o) => { if (o.isBone) byName[o.name] = o; });
+    this.names = Object.keys(byName);
+    this.bones = this.names.map((name) => byName[name]);
+    this.index = Object.fromEntries(this.names.map((name, i) => [name, i]));
+    this.all = this.names.map((_, i) => i);
+    this.upper = UPPER_BODY.map((name) => this.index[name]);
+    this.clips = Object.fromEntries(animations.map((a) => [a.name, new Clip(a, this.names)]));
+
+    this.pose = new Float32Array(this.names.length * 4);
+    this.layerPose = new Float32Array(this.names.length * 4);
+    this.hip = new THREE.Vector3();
+    this.body = [];
+    this.signals = [];
     this.lookYaw = 0;
     this.lookPitch = 0;
-    this.stride = 0; // walk cycle, 0..1
-    this.gait = 0; // 0 = standing, 1 = walking or running
-    this.poleDir = new THREE.Vector3(0, 1, 0);
-    this.handPos = new THREE.Vector3();
-
-    // Rest positions of the joints in character space (no bone is rotated in the rest pose)
-    const at = {};
-    const collect = (bone, base) => {
-      at[bone.name] = base.clone().add(bone.position);
-      bone.children.forEach((c) => c.isBone && collect(c, at[bone.name]));
-    };
-    collect(this.bones.hips, new THREE.Vector3());
-    this.rest = at;
-
-    const toDown = (a, b) => new THREE.Quaternion().setFromUnitVectors(_v.subVectors(at[b], at[a]).normalize(), DOWN);
-    this.arms = [['L', 1], ['R', -1]].map(([s, sign]) => ({
-      key: s.toLowerCase(), sign,
-      clav: this.bones[`clav${s}`], arm: this.bones[`arm${s}`], fore: this.bones[`fore${s}`], hand: this.bones[`hand${s}`],
-      armRest: toDown(`arm${s}`, `fore${s}`), foreRest: toDown(`fore${s}`, `hand${s}`),
-      armQ: new THREE.Quaternion(), foreQ: new THREE.Quaternion(),
-    }));
-    this.legs = [['L', 1], ['R', -1]].map(([s, sign]) => ({
-      sign,
-      thigh: this.bones[`thigh${s}`], shin: this.bones[`shin${s}`], foot: this.bones[`foot${s}`],
-      thighRest: _v.subVectors(at[`shin${s}`], at[`thigh${s}`]).normalize().clone(),
-      shinRest: _v.subVectors(at[`foot${s}`], at[`shin${s}`]).normalize().clone(),
-      l1: at[`shin${s}`].distanceTo(at[`thigh${s}`]), l2: at[`foot${s}`].distanceTo(at[`shin${s}`]),
-      ankle: at[`foot${s}`],
-      q: new THREE.Quaternion(),
-    }));
-    this.midX = (this.legs[0].ankle.x + this.legs[1].ankle.x) / 2;
-    this.midZ = (this.legs[0].ankle.z + this.legs[1].ankle.z) / 2;
+    this.lookWeight = 0;
+    this.move('stand', { fade: 0 });
   }
 
-  // Ease towards a pose. `extra` holds small additions for this frame, such as swaying or waving.
-  aim(name, extra, rate, dt) {
-    const target = POSES[name];
-    const k = 1 - Math.exp(-rate * dt);
-    for (const key in NEUTRAL) {
-      let v = target[key] ?? NEUTRAL[key];
-      if (extra && extra[key] !== undefined) v += extra[key];
-      this.pose[key] += (v - this.pose[key]) * k;
-    }
+  // Whole-body movement
+  move(name, options) {
+    return this.#play(this.body, name, options);
   }
 
-  // `velX`, `velZ`: movement in character space, `lookYaw`, `lookPitch`: extra head turn in degrees
-  solve(dt, { velX = 0, velZ = 0, lookYaw = 0, lookPitch = 0 } = {}) {
-    const p = this.pose;
-    const b = this.bones;
-    const speed = Math.hypot(velX, velZ);
-    this.gait += (Math.min(1, speed / 0.5) - this.gait) * (1 - Math.exp(-10 * dt));
-    const reach = THREE.MathUtils.clamp(0.13 + speed * 0.12, 0.13, 0.42); // half a step length
-    this.stride = (this.stride + (speed * dt) / (reach * 4)) % 1;
-    const cycle = this.stride * Math.PI * 2;
-    const running = THREE.MathUtils.smoothstep(speed, 1.8, 3);
-    this.lookYaw += (lookYaw - this.lookYaw) * (1 - Math.exp(-7 * dt));
-    this.lookPitch += (lookPitch - this.lookPitch) * (1 - Math.exp(-7 * dt));
+  // Hand signal above the hips, or null to let the arms follow the body movement again
+  signal(name, options) {
+    return this.#play(this.signals, name, options);
+  }
 
-    // Hips, with sway and bounce while walking
-    const g = this.gait;
-    b.hips.position.copy(this.rest.hips);
-    b.hips.position.x += p.hipX + Math.sin(cycle) * 0.022 * g;
-    b.hips.position.y += p.hipY - g * (0.03 + running * 0.02) + Math.cos(cycle * 2) * 0.014 * g * (1 + running * 2);
-    b.hips.rotation.set(0, (p.hipYaw + Math.cos(cycle) * 7 * g) * RAD, (p.hipTilt + Math.sin(cycle) * 4.5 * g) * RAD);
-
-    // Spine and head
-    const sway = -Math.sin(cycle) * 3 * g;
-    for (const bone of [b.spine, b.chest]) {
-      bone.rotation.set(p.lean * 0.5 * RAD, (p.twist * 0.5 - Math.cos(cycle) * 5 * g) * RAD, (p.side * 0.5 + sway - p.hipTilt * 0.4) * RAD);
+  // Fades in a clip unless it is already the current one. `rate` may change while it plays.
+  #play(stack, name, { fade = 0.3, rate = 1, from = 0, restart = false } = {}) {
+    const top = stack[stack.length - 1];
+    if (!restart && (top ? top.name === name : name === null)) {
+      if (top) top.rate = rate;
+      return top;
     }
-    const yaw = THREE.MathUtils.clamp(p.headYaw + this.lookYaw, -72, 72);
-    const pitch = p.headPitch + this.lookPitch;
-    b.neck.rotation.set(pitch * 0.4 * RAD, yaw * 0.4 * RAD, 0);
-    b.head.rotation.set(pitch * 0.6 * RAD, yaw * 0.6 * RAD, -yaw * 0.06 * RAD);
+    const layer = { name, clip: name ? this.clips[name] : null, time: from, rate, weight: fade > 0 ? 0 : 1, fade };
+    stack.push(layer);
+    return layer;
+  }
 
-    // Arms, aimed in the space of the chest
-    for (const a of this.arms) {
-      const k = a.key;
-      const swing = Math.cos(cycle) * a.sign * (k === 'r' ? 0.45 : 1) * (18 + running * 16) * g;
-      const abd = p[`${k}Abd`] + (p[`${k}Az`] > 80 && p[`${k}Abd`] < 40 ? swing : 0);
-      const raise = THREE.MathUtils.clamp((abd - 50) * 0.27, 0, 30);
-      a.clav.quaternion.setFromAxisAngle(Z, a.sign * raise * RAD);
-      a.armQ.setFromAxisAngle(Y, -a.sign * p[`${k}Az`] * RAD)
-        .multiply(_q.setFromAxisAngle(Z, a.sign * abd * RAD))
-        .multiply(_q.setFromAxisAngle(Y, a.sign * p[`${k}Tw`] * RAD));
-      a.foreQ.copy(a.armQ).multiply(_q.setFromAxisAngle(X, -p[`${k}El`] * RAD)).multiply(a.foreRest);
-      a.armQ.multiply(a.armRest);
-      a.arm.quaternion.copy(a.clav.quaternion).invert().multiply(a.armQ);
-      a.fore.quaternion.copy(a.armQ).invert().multiply(a.foreQ);
-      a.hand.rotation.set(-p[`${k}Wr`] * RAD, 0, 0);
+  #advance(stack, dt) {
+    for (const layer of stack) {
+      layer.time += dt * layer.rate;
+      if (layer.weight < 1) layer.weight = Math.min(1, layer.weight + dt / layer.fade);
     }
+    // Everything below a fully visible layer is hidden
+    let bottom = stack.length - 1;
+    while (bottom > 0 && stack[bottom].weight < 1) bottom--;
+    if (bottom > 0) stack.splice(0, bottom);
+  }
 
-    // Legs: put the ankles where they belong and solve for the knees
-    const moveX = speed > 0.01 ? velX / speed : 0;
-    const moveZ = speed > 0.01 ? velZ / speed : 1;
-    for (const leg of this.legs) {
-      _ankle.copy(leg.ankle);
-      _ankle.x += leg.sign * 0.06 * p.stance;
-      // Walking: feet come together under the hips and move along the direction of travel
-      const phase = (this.stride + (leg.sign > 0 ? 0 : 0.5)) % 1;
-      let along;
-      let lift = 0;
-      let tip = p.heel;
-      if (phase < 0.5) {
-        along = 1 - phase * 4; // on the ground, passing backwards
-        tip += g * Math.max(0, phase - 0.32) * 130;
-      } else {
-        const t = (phase - 0.5) * 2;
-        along = -Math.cos(t * Math.PI);
-        lift = Math.sin(t * Math.PI) * (0.07 + running * 0.16);
-        tip += g * (Math.cos(t * Math.PI * 0.8) * 24 + running * 20 * (1 - t));
+  // `yaw`, `pitch`: direction to look in as seen by her, `attention`: 0 = as recorded, 1 = right at it
+  update(dt, { yaw = 0, pitch = 0, attention = 0 } = {}) {
+    const { pose, layerPose, index } = this;
+    this.#advance(this.body, dt);
+    this.#advance(this.signals, dt);
+
+    this.body.forEach((layer, i) => {
+      const w = i === 0 ? 1 : THREE.MathUtils.smoothstep(layer.weight, 0, 1);
+      const { clip, time } = layer;
+      clip.sample(time, this.all, layerPose);
+      for (const b of this.all) slerpFlat(pose, b * 4, pose, b * 4, layerPose, b * 4, w);
+      _v.set(clip.hipAt(time, 0), clip.hipAt(time, 1), clip.travel ? 0 : clip.hipAt(time, 2));
+      this.hip.lerp(_v, w);
+    });
+
+    if (this.signals.length) {
+      const basePose = (this.basePose ??= new Float32Array(pose.length));
+      basePose.set(pose);
+      for (const layer of this.signals) {
+        const w = THREE.MathUtils.smoothstep(layer.weight, 0, 1);
+        const source = layer.clip ? layerPose : basePose;
+        if (layer.clip) layer.clip.sample(layer.time, this.upper, layerPose);
+        for (const b of this.upper) slerpFlat(pose, b * 4, pose, b * 4, source, b * 4, w);
       }
-      _ankle.x = THREE.MathUtils.lerp(_ankle.x, this.midX + leg.sign * 0.055 + moveX * along * reach, g);
-      _ankle.z = THREE.MathUtils.lerp(_ankle.z, this.midZ + moveZ * along * reach, g);
-      _ankle.y += lift * g + Math.sin(Math.max(0, tip) * RAD) * 0.07;
-
-      _hip.copy(leg.thigh.position).applyQuaternion(b.hips.quaternion).add(b.hips.position);
-      _dir.subVectors(_ankle, _hip);
-      const d = Math.min(_dir.length(), (leg.l1 + leg.l2) * 0.9985);
-      _dir.normalize();
-      _bend.set(leg.sign * (0.08 + p.stance * 0.12), 0, 1).addScaledVector(_dir, -_bend.dot(_dir)).normalize();
-      const cos = THREE.MathUtils.clamp((leg.l1 * leg.l1 + d * d - leg.l2 * leg.l2) / (2 * leg.l1 * d), -1, 1);
-      _knee.copy(_hip).addScaledVector(_dir, cos * leg.l1).addScaledVector(_bend, Math.sqrt(1 - cos * cos) * leg.l1);
-      _ankle.copy(_hip).addScaledVector(_dir, d);
-
-      leg.q.setFromUnitVectors(leg.thighRest, _v.subVectors(_knee, _hip).normalize());
-      leg.thigh.quaternion.copy(b.hips.quaternion).invert().multiply(leg.q);
-      _q2.setFromUnitVectors(leg.shinRest, _v.subVectors(_ankle, _knee).normalize());
-      leg.shin.quaternion.copy(leg.q).invert().multiply(_q2);
-      leg.foot.quaternion.copy(_q2).invert().multiply(_q.setFromAxisAngle(X, tip * RAD));
+      if (this.signals.length === 1 && !this.signals[0].clip) this.signals.length = 0;
     }
 
-    // Flag pole: follows the hand, with a little lag that makes it swing
-    const el = p.poleEl * RAD;
-    const az = p.poleAz * RAD;
-    _dir.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
-    this.poleDir.lerp(_dir, 1 - Math.exp(-16 * dt)).normalize();
+    this.bones.forEach((bone, i) => bone.quaternion.fromArray(pose, i * 4));
+    const spine = this.bones[index.spine].quaternion;
+    const chest = this.bones[index.chest].quaternion;
+    const neck = this.bones[index.neck].quaternion;
+    const head = this.bones[index.head].quaternion;
+    this.bones[index.hips].position.copy(this.hip);
+
+    // Turn the head: add the missing angle, a part of it in the neck
+    const ease = 1 - Math.exp(-6 * dt);
+    this.lookYaw += wrapAngle(yaw - this.lookYaw) * ease;
+    this.lookPitch += (pitch - this.lookPitch) * ease;
+    this.lookWeight += (attention - this.lookWeight) * (1 - Math.exp(-4 * dt));
+    _chest.multiplyQuaternions(spine, chest);
+    _neck.multiplyQuaternions(_chest, neck);
+    _head.multiplyQuaternions(_neck, head);
+    if (this.lookWeight > 0.01) {
+      _v.set(0, 0, 1).applyQuaternion(_chest);
+      const chestYaw = Math.atan2(_v.x, _v.z);
+      _v.set(0, 0, 1).applyQuaternion(_head);
+      const headYaw = Math.atan2(_v.x, _v.z);
+      const headPitch = Math.asin(THREE.MathUtils.clamp(-_v.y, -1, 1));
+      const goal = chestYaw + THREE.MathUtils.clamp(wrapAngle(this.lookYaw - chestYaw), -HEAD_LIMIT, HEAD_LIMIT);
+      const dYaw = wrapAngle(goal - headYaw) * this.lookWeight;
+      const dPitch = THREE.MathUtils.clamp(this.lookPitch - headPitch, -0.5, 0.5) * this.lookWeight;
+      const turned = (amount, target) => {
+        // Rotate about the vertical, then nod about her own left-right axis
+        _turn.setFromEuler(_euler.set(0, headYaw + dYaw * amount, 0));
+        _part.setFromEuler(_euler.set(dPitch * amount, 0, 0));
+        _turn.multiply(_part).multiply(_part.setFromEuler(_euler.set(0, -headYaw, 0)));
+        target.premultiply(_turn);
+      };
+      turned(0.45, _neck);
+      turned(1, _head);
+      neck.copy(_chest).invert().multiply(_neck);
+      head.copy(_neck).invert().multiply(_head);
+    }
+
+    // Back from "relative to the ground" to "relative to the hips"
+    _hips.copy(this.bones[index.hips].quaternion).invert();
+    spine.premultiply(_hips);
+  }
+
+  // Distance still to go at this point of a clip that walks to a mark
+  distanceLeft(name, time) {
+    return -this.clips[name].hipAt(time, 2);
   }
 }
