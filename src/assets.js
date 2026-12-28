@@ -75,24 +75,32 @@ export function preloadAllCars(onEachLoaded = null) {
   );
 }
 
+// The license of the race starter's model doesn't allow offering it as a separate 3D file, so it is
+// stored scrambled. Doing the same again restores the .glb.
+function unscramble(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let key = 23063;
+  for (let i = 0; i < bytes.length; i++) {
+    key = (key * 75 + 74) % 65537;
+    bytes[i] ^= key & 255;
+  }
+  return buffer;
+}
+
 // Resolves whenever the race starter arrives, even after the loading screen stopped waiting
 export function loadMarshal() {
   if (cache.marshal) return Promise.resolve(cache.marshal);
-  if (cache.marshalPromise) return cache.marshalPromise;
-  cache.marshalPromise = new Promise((resolve) => {
-    gltfLoader.load(
-      '/models/marshal.glb',
-      (gltf) => {
-        cache.marshal = gltf;
-        resolve(gltf);
-      },
-      undefined,
-      (err) => {
-        console.warn('Marshal GLB load failed:', err);
-        resolve(null);
-      }
-    );
-  });
+  cache.marshalPromise ??= fetch('/models/starter.bin')
+    .then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.arrayBuffer();
+    })
+    .then((buffer) => gltfLoader.parseAsync(unscramble(buffer), ''))
+    .then((gltf) => (cache.marshal = gltf))
+    .catch((err) => {
+      console.warn('Race starter failed to load:', err);
+      return null;
+    });
   return cache.marshalPromise;
 }
 

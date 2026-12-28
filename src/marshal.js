@@ -1,30 +1,45 @@
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { loadMarshal } from './assets.js';
+import { createFlag } from './flag.js';
 import { StarterRig } from './starter.js';
-import { createCheckerTexture } from './textures.js';
 
-// The race starter ("Blonde Woman In Jeans" by Grauwolf, CC-BY-4.0, simplified, rigged and dressed
-// in a racing jacket, moved by motion capture from mocap.cs.cmu.edu). She walks onto the grid,
-// points out the two rows of cars, raises her arms and drops them for GO!. Once the field has passed
-// she walks to her podium, where she waves at everyone who comes by.
+// The race starter ("Azure Horizon Bikini Portrait" by markrobust10, rebuilt with a skeleton and moved
+// by motion capture, see the credits in README.md). She walks onto the grid with a checkered flag,
+// points out the two rows of cars, throws both arms up and drops the flag for GO!. The cars rush past,
+// she turns and waves the flag after them, then walks to her podium, where she waves at everyone who
+// comes by.
 const SCALE = 1.735; // 2.95 units tall, to match the slightly oversized cars
 const PODIUM_HEIGHT = 0.85;
 const RAMP_START = 2.15; // distance from the center of the podium
 const RAMP_LENGTH = 2.4;
 const MARK = -2.2; // her mark on the grid, just in front of the first row
-export const INTRO_TIME = 2.7; // walk to the mark before the countdown starts
-const COUNTDOWN_SHOT = 5.9; // countdown time at which the opening shot begins
+export const INTRO_TIME = 3.2; // walk to the mark before the countdown starts
+const COUNTDOWN_SHOT = 6.4; // countdown time at which the opening shot begins
 const ON_MARK = 3.3; // countdown time at which she has to stand there
-const WALK_PACE = 0.88;
+const WALK_PACE = 1.04;
+const WALK_SPEED = 2.3; // units per second on the way to her podium
+const RUN_SPEED = 6;
 
-// Moments in the "go" clip: both arms raised, a short stretch that can be held, and the drop
-const ARMS_UP = 0.36;
-const ARMS_HELD = 0.06;
-const ARMS_DROP = 1.24;
+// The "drop" clip: both arms come down, she bows after them and stands up again
+const DROP_START = 0.36;
+const DROP_LOWEST = 0.97;
+const DROP_END = 1.75;
+
+// Where the flag pole points, as seen by her (x: her left, y: up, z: ahead)
+const POLE = {
+  carried: new THREE.Vector3(-0.26, 0.95, 0.16).normalize(),
+  pointing: new THREE.Vector3(-0.72, 0.62, 0.3).normalize(),
+  raised: new THREE.Vector3(-0.22, 0.97, 0.05).normalize(),
+  forward: new THREE.Vector3(-0.72, 0.28, 0.63).normalize(),
+  dropped: new THREE.Vector3(-0.9, -0.22, 0.36).normalize(),
+};
 
 const _v = new THREE.Vector3();
 const _x = new THREE.Vector3();
+const _wind = new THREE.Vector3();
+const UP = new THREE.Vector3(0, 1, 0);
+const smooth = THREE.MathUtils.smoothstep;
 
 const angleTo = (a, b) => {
   let d = b - a;
@@ -75,43 +90,6 @@ function createRamp() {
   return ramp;
 }
 
-// Checkered flag on a pole at the corner of the podium
-function createFlag() {
-  const group = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.03, 0.036, 4.1, 8).translate(0, 2.05, 0),
-    new THREE.MeshStandardMaterial({ color: 0xd0d7e2, metalness: 0.9, roughness: 0.22 })
-  );
-  const texture = createCheckerTexture();
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.RepeatWrapping;
-  texture.repeat.set(1, 2);
-  const WIDTH = 1.9;
-  const geo = new THREE.PlaneGeometry(WIDTH, 1.25, 14, 7).translate(WIDTH / 2, 0, 0);
-  const base = geo.attributes.position.clone();
-  const cloth = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide }));
-  cloth.position.y = 3.42;
-  cloth.castShadow = true;
-  cloth.frustumCulled = false;
-  group.add(pole, cloth);
-
-  let phase = 0;
-  const update = (dt) => {
-    phase += dt * 6.5;
-    const pos = geo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const fx = base.getX(i);
-      const fy = base.getY(i);
-      const pin = fx / WIDTH;
-      const wave = Math.sin(fx * 4.7 - phase + fy * 1.2) + Math.sin(fx * 9.8 - phase * 1.75 - fy * 2) * 0.26;
-      pos.setZ(i, wave * 0.13 * pin);
-      pos.setY(i, fy - (0.12 + Math.sin(phase * 0.3 + fx * 1.1) * 0.06) * pin * pin);
-    }
-    pos.needsUpdate = true;
-  };
-  return { group, update };
-}
-
 // `start`: road sample at the start line, `podiumPos`, `podiumYaw`: her place beside the track
 export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podiumYaw, roadHalf }) {
   const root = new THREE.Group();
@@ -128,9 +106,9 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
   const keyLight = new THREE.PointLight(0xfff4e6, 16, 20, 1.3);
   root.add(keyLight);
 
-  const flag = createFlag();
-  flag.group.position.set(-1.42, PODIUM_HEIGHT, -1.42);
-  podium.add(flag.group);
+  const flag = createFlag({ length: 1.62, below: 0.2, width: 1.25, height: 0.94 });
+  flag.group.visible = false;
+  root.add(flag.group);
 
   let rig = null;
   loadMarshal().then((gltf) => {
@@ -145,6 +123,7 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
     });
     rig = new StarterRig(model, gltf.animations);
     actor.add(model);
+    flag.group.visible = true;
   });
 
   const travel = start.tangent; // direction the cars drive in
@@ -163,14 +142,20 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
 
   const pos = podiumTop.clone();
   let yaw = podiumYaw;
-  let mode = 'podium'; // podium | grid | go | leaving
+  let mode = 'podium'; // podium | grid | go | watching | leaving
   let clock = 0;
   let goTime = 0;
   let lateral = 0;
   let sidestep = 0; // -1 | 0 | 1: stepping out of the way of a car
   let pace = 0; // current walking speed
   let waypoint = 0;
-  let sinceWave = 0;
+  let turnFrom = 0; // heading before she turns around
+  let lastYaw = podiumYaw;
+  const lastPos = podiumTop.clone();
+  const wind = new THREE.Vector3();
+  const pole = POLE.carried.clone();
+  const hand = new THREE.Vector3();
+  const poleDir = new THREE.Vector3();
 
   const turnTowards = (target, rate, dt) => {
     const d = angleTo(yaw, target);
@@ -191,6 +176,24 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
     return 0;
   };
 
+  // A light breeze, and the rush of air behind every car that passes
+  const updateWind = (cars, dt) => {
+    // (from the podium side, so the flag in her right hand streams away from her on the grid)
+    const gust = 1 + 0.25 * Math.sin(clock * 0.9) + 0.15 * Math.sin(clock * 2.3);
+    _x.copy(start.right).multiplyScalar(-4.6 * gust).addScaledVector(travel, 1.2 * gust);
+    for (const v of cars) {
+      _v.subVectors(v.pos, pos);
+      const beside = _v.dot(start.right);
+      const behind = _v.dot(travel) - 2.5; // the strongest pull is just behind the car
+      const near = Math.exp(-(beside * beside) / 22 - (behind * behind) / 45);
+      _x.addScaledVector(travel, (v.forwardSpeed || 0) * 0.6 * near);
+    }
+    wind.lerp(_x, 1 - Math.exp(-9 * dt));
+  };
+
+  // The pole swings from side to side overhead
+  const waveFlag = () => pole.set(-0.12 + 0.62 * Math.sin(clock * 4.6), 0.9, 0.15).normalize();
+
   // Walk in the direction she faces, with steps that match the distance covered
   const walk = (speed, clip, dt) => {
     pace += (speed - pace) * (1 - Math.exp(-5 * dt));
@@ -207,8 +210,8 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
         mode = 'grid';
         yaw = facingCars;
         rig?.signal(null, { fade: 0 });
-        if (countdown > ON_MARK) rig?.move('enter', { fade: 0, rate: 0, restart: true });
-        else rig?.move('stand', { fade: 0 }); // no walk after a restart
+        rig?.move('enter', { fade: 0, rate: 0, restart: true });
+        rig?.cut();
       }
     } else if (mode === 'grid') {
       mode = state === 'racing' ? 'go' : 'podium';
@@ -216,7 +219,8 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
       lateral = 0;
       sidestep = 0;
       pace = 0;
-      rig?.signal('go', { fade: 0.08, from: ARMS_DROP, rate: 1.15, restart: true });
+      if (mode === 'go') rig?.move('drop', { fade: 0.12, from: DROP_START, rate: 1.7 });
+      rig?.signal(null, { fade: 0.12 });
     }
     if (state === 'menu' && mode !== 'podium') {
       mode = 'podium';
@@ -225,47 +229,74 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
 
     let target = player; // what she looks at
     let attention = 0.8;
+    let carry = 1; // the right arm just carries the flag
+    let fingers = 'rest';
+    pole.copy(POLE.carried);
 
     if (mode === 'grid') {
       roadPoint(MARK, 0, pos);
-      if (countdown > ON_MARK - 0.05) {
-        // The recorded walk ends on the mark exactly when the countdown begins
-        const entry = rig?.body[rig.body.length - 1];
-        if (entry?.name === 'enter') {
-          entry.time = Math.max(0, entry.clip.duration - (countdown - ON_MARK) * WALK_PACE);
-          pos.addScaledVector(travel, rig.distanceLeft('enter', entry.time) * SCALE);
-        }
-        attention = 0.35;
-      } else if (rig) {
-        rig.move('stand', { fade: 0.45 });
-        if (countdown > 2.2) {
-          rig.signal('pointRight', { fade: 0.3 });
-          attention = 0;
-        } else if (countdown > 1.2) {
-          // The player waits on her left. Revving gets a "come on, show me!"
-          rig.signal(revving ? 'beckon' : 'pointLeft', { fade: 0.3 });
-          attention = 0.7;
+      const entry = rig?.body[rig.body.length - 1];
+      if (entry) {
+        const { settle } = entry.clip.info;
+        if (countdown > ON_MARK) {
+          // The recorded walk ends on the mark exactly when the countdown begins
+          entry.time = Math.max(0, settle - (countdown - ON_MARK) * WALK_PACE);
+          attention = 0.35;
         } else {
-          const ready = rig.signal('go', { fade: 0.3, rate: 0 });
-          const t = 1.2 - countdown;
-          ready.time = t < ARMS_UP ? t : ARMS_UP + (0.5 - 0.5 * Math.cos((t - ARMS_UP) * 2.4)) * ARMS_HELD;
+          // She stays the way she stopped, shifting her weight a little
+          entry.time = settle + (entry.clip.duration - settle) * (0.5 - 0.5 * Math.cos((ON_MARK - countdown) * 1.5));
+          if (countdown > 2.2) {
+            rig.signal('pointRight', { fade: 0.3 });
+            fingers = 'hip';
+            carry = 0;
+            pole.copy(POLE.pointing);
+            attention = 0;
+          } else if (countdown > 1.2) {
+            // The player waits on her left. Revving gets a "come on, show me!"
+            rig.signal(revving ? 'beckon' : 'pointLeft', { fade: 0.3 });
+            fingers = revving ? 'open' : 'point';
+            attention = 0.7;
+          } else {
+            // Both arms up, and the flag sways overhead until it drops
+            rig.signal('go', { fade: 0.18 });
+            fingers = 'open';
+            carry = 0;
+            pole.copy(POLE.raised);
+            pole.x += 0.3 * Math.sin((1.2 - countdown) * 5) * smooth(1.2 - countdown, 0.3, 0.7);
+            pole.normalize();
+          }
         }
+        pos.addScaledVector(travel, rig.distanceLeft('enter', entry.time) * SCALE);
       }
     } else if (mode === 'go') {
       goTime += dt;
       sidestep = dodgeDirection(cars);
       if (Math.abs(lateral) > roadHalf - 1.5) sidestep = 0;
+      const swing = rig?.body[rig.body.length - 1];
+      const swinging = swing?.name === 'drop' && swing.time < DROP_END;
       if (sidestep) {
         // Jog a few steps to the side
         turnTowards(Math.atan2(start.right.x * sidestep, start.right.z * sidestep), 9, dt);
-        lateral += sidestep * walk(5.2, 'jog', dt);
+        lateral += sidestep * walk(RUN_SPEED, 'jog', dt);
+      } else if (swinging) {
+        // Down with full force, stay low while the first cars rush by, then up again
+        const target = swing.time < DROP_LOWEST ? 1.7 : goTime < 0.95 ? 0.1 : 1.1;
+        swing.rate += (target - swing.rate) * (1 - Math.exp(-16 * dt));
+        const down = smooth(swing.time, DROP_START, DROP_LOWEST - 0.12);
+        const up = smooth(swing.time, DROP_LOWEST + 0.12, DROP_END);
+        if (down < 0.5) pole.lerpVectors(POLE.raised, POLE.forward, down * 2);
+        else pole.lerpVectors(POLE.forward, POLE.dropped, down * 2 - 1);
+        pole.lerp(POLE.carried, up).normalize();
+        carry = up;
+        fingers = up > 0.5 ? 'rest' : 'open';
+        attention = goTime < 0.95 ? 0.25 : 0.8;
       } else {
         const turning = turnTowards(facingCars, 4, dt) > 0.4;
         if (pace > 0.3) {
           lateral += Math.sign(lateral) * walk(0, 'jog', dt);
         } else {
           pace = 0;
-          rig?.move(turning ? 'walk' : 'stand', { fade: 0.3 });
+          rig?.move(turning ? 'walk' : 'stand', { fade: 0.35 });
         }
       }
       roadPoint(MARK, lateral, pos);
@@ -277,15 +308,34 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
         // Follow the last car with her eyes
         if (along > -45 && along < 40 && (!target || along < _x.subVectors(target.pos, pos).dot(travel))) target = v;
       }
-      if (goTime > 0.55) {
-        // Arms down, unless the player is still standing there
-        const waiting = goTime > 2 && !sidestep && player && _v.subVectors(player.pos, pos).dot(travel) < -3;
-        rig?.signal(waiting ? 'beckon' : null, { fade: 0.4 });
+      if (goTime > 2 && rig) {
+        // Come on, what are you waiting for?
+        const waiting = !sidestep && player && _v.subVectors(player.pos, pos).dot(travel) < -3;
+        rig.signal(waiting ? 'beckon' : null, { fade: 0.4 });
+        if (waiting) fingers = 'open';
       }
-      if (goTime > 1.3 && (clear || goTime > 7)) {
-        mode = 'leaving';
+      if (!swinging && pace < 0.3 && (clear || goTime > 7)) {
+        mode = clear && rig ? 'watching' : 'leaving';
+        goTime = 0;
+        turnFrom = yaw;
         waypoint = 0;
+        rig?.signal(null, { fade: 0.4 });
+        if (mode === 'watching') rig.move('turn', { fade: 0.25, rate: 1.6 });
       }
+    } else if (mode === 'watching') {
+      // Turn around to watch the cars disappear, and wave the flag after them
+      goTime += dt;
+      const turn = rig.body[rig.body.length - 1];
+      if (turn.name === 'turn') yaw = turnFrom + turn.clip.yawAt(turn.time) * smooth(goTime, 0, 0.25);
+      if (turn.name === 'turn' && turn.time >= turn.clip.duration) rig.move('stand', { fade: 0.5 });
+      if (goTime > 1.1) {
+        rig.signal('cheer', { fade: 0.45, rate: 0.7 });
+        waveFlag();
+        carry = 0;
+        fingers = 'open';
+      }
+      attention = goTime > 0.8 ? 0.6 : 0;
+      if (goTime > 4.6) mode = 'leaving';
     } else if (mode === 'leaving') {
       rig?.signal(null, { fade: 0.4 });
       attention = 0.4;
@@ -293,13 +343,10 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
       _v.subVectors(goal, pos).setY(0);
       const left = _v.length();
       const off = turnTowards(Math.atan2(_v.x, _v.z), 3.2, dt);
-      const step = walk(off > 1 ? 1.4 : 3, 'walk', dt);
+      const step = walk(off > 1 ? 1.4 : WALK_SPEED, 'walk', dt);
       if (left < (waypoint === 0 ? 0.7 : 0.25)) {
         waypoint++;
-        if (waypoint === 3) {
-          mode = 'podium';
-          sinceWave = 0;
-        }
+        if (waypoint === 3) mode = 'podium';
       } else {
         // Along her nose, bent towards the goal so she can't circle around it
         _x.set(Math.sin(yaw), 0, Math.cos(yaw)).lerp(_v.divideScalar(left), Math.min(1, 1.2 / left)).normalize();
@@ -313,12 +360,15 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
       const turning = turnTowards(podiumYaw, 2.4, dt) > 0.35;
       rig?.move(turning ? 'walk' : 'stand', { fade: 0.35, rate: turning ? 0.8 : 1 });
       const near = player && player.pos.distanceToSquared(pos) < 85 * 85;
-      sinceWave = near ? 0 : sinceWave + dt;
       let signal = null;
+      if (near) signal = 'cheer';
       if (state === 'finished') signal = won && clock % 7 < 4.5 ? 'cheer' : 'wave';
-      else if (near) signal = 'wave';
-      else if (sinceWave % 16 > 8) signal = 'hips';
-      rig?.signal(signal, { fade: signal === 'hips' ? 0.6 : 0.4, rate: signal === 'wave' ? 0.8 : 1 });
+      rig?.signal(signal, { fade: 0.4, rate: 0.7 });
+      if (signal) fingers = 'open';
+      if (signal === 'cheer') {
+        waveFlag();
+        carry = 0;
+      }
       if (!near && state !== 'finished') attention = 0;
     }
 
@@ -326,8 +376,18 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
     actor.rotation.y = yaw;
     keyLight.position.set(pos.x + Math.sin(yaw) * 2.6, pos.y + 4.4, pos.z + Math.cos(yaw) * 2.6);
 
+    updateWind(cars, dt);
     if (rig) {
-      const look = { yaw: 0, pitch: 0, attention: 0 };
+      // The air she feels includes her own movement
+      _v.subVectors(pos, lastPos);
+      const moved = _v.length() < 1 ? 1 / dt : 0;
+      const look = {
+        yaw: 0, pitch: 0, attention: 0, carry, pole,
+        wind: _wind.copy(wind).addScaledVector(_v, -moved).applyAxisAngle(UP, -yaw),
+        spin: moved ? angleTo(lastYaw, yaw) : 0,
+      };
+      lastPos.copy(pos);
+      lastYaw = yaw;
       if (target && attention) {
         _v.subVectors(target.pos, pos);
         const distance = Math.hypot(_v.x, _v.z);
@@ -335,9 +395,12 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
         look.pitch = Math.atan2(2 - _v.y, Math.max(5, distance)); // down at the car
         if (Math.abs(look.yaw) < 2) look.attention = attention;
       }
+      rig.fingers(fingers === 'rest' && rig.handsOnHips ? 'hip' : fingers);
       rig.update(dt, look);
+      actor.updateWorldMatrix(true, false);
+      rig.gripPole(hand, poleDir);
+      flag.update(dt, hand, poleDir, wind, pos.y);
     }
-    flag.update(dt);
   }
 
   // Low shot between the front cars that slowly closes in on her. Returns the field of view.
