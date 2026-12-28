@@ -192,7 +192,22 @@ function addParts(target, parts, materials) {
 let cachedBodyGeo = null;
 let cachedCanopyGeo = null;
 
-export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlightBeam = false, underglow = false, isPlayer = false } = {}) {
+// The detailed car models are too heavy to draw into the shadow map every frame, so an invisible
+// low-poly GT body of the same size casts the sun shadow for them
+let casterGeo = null;
+const casterMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+function addShadowCaster(body) {
+  if (!casterGeo) {
+    const model = new THREE.Group();
+    model.add(new THREE.Mesh(buildSculptedBodyGeometry(), casterMat), new THREE.Mesh(buildGlassCanopyGeometry(), casterMat));
+    casterGeo = mergeMeshes(model.children, model)[0].geometry;
+  }
+  const caster = new THREE.Mesh(casterGeo, casterMat);
+  caster.castShadow = true;
+  body.add(caster);
+}
+
+export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlightBeam = false, underglow = false, isPlayer = false, sunShadow = false } = {}) {
   if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
   if (!sharedHeadlightTex) sharedHeadlightTex = createHeadlightConeTexture();
   if (!sharedUnderglowTex) sharedUnderglowTex = createUnderglowTexture();
@@ -200,6 +215,7 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
+  if (sunShadow) addShadowCaster(body);
 
   // Soft realistic oval contact shadow (raised cleanly above asphalt y=0.04 to stop Z-fighting!)
   const shadow = new THREE.Mesh(
@@ -309,7 +325,8 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
       blending: THREE.AdditiveBlending,
     });
     const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.position.set(0, 0.17, 13.0);
+    beam.position.set(0, 0.35, 13.0);
+    beam.rotation.x = -0.016; // rises from 0.17 to 0.53, so the far end never dips into the road
     beam.renderOrder = 3;
     body.add(beam);
 
@@ -368,7 +385,7 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
   };
 }
 
-export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId, { addHeadlightBeam = false, underglow = false, isPlayer = false } = {}) {
+export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId, { addHeadlightBeam = false, underglow = false, isPlayer = false, sunShadow = false } = {}) {
   if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
   if (!sharedHeadlightTex) sharedHeadlightTex = createHeadlightConeTexture();
   if (!sharedUnderglowTex) sharedUnderglowTex = createUnderglowTexture();
@@ -376,6 +393,7 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
+  if (sunShadow) addShadowCaster(body);
 
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(2.95, 5.5),
@@ -481,7 +499,8 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
         blending: THREE.AdditiveBlending,
       })
     );
-    beam.position.set(0, 0.17, 13.0);
+    beam.position.set(0, 0.35, 13.0);
+    beam.rotation.x = -0.016; // rises from 0.17 to 0.53, so the far end never dips into the road
     beam.renderOrder = 3;
     body.add(beam);
 
@@ -728,7 +747,8 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
       blending: THREE.AdditiveBlending,
     });
     const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.position.set(0, 0.17, 13.0);
+    beam.position.set(0, 0.35, 13.0);
+    beam.rotation.x = -0.016; // rises from 0.17 to 0.53, so the far end never dips into the road
     beam.renderOrder = 3;
     body.add(beam);
 

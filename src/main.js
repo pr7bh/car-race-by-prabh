@@ -12,6 +12,8 @@ import {
   stepCarPhysics,
 } from './physics.js';
 import { buildTrack, TRACK_DEFS } from './tracks.js';
+import { LITE, VehicleGlow } from './scenery.js';
+import { createSkyEnvironment, sceneTime } from './sky.js';
 import { createEnvTexture } from './textures.js';
 import { resolveTrafficInteractions, spawnTraffic, stepTraffic } from './traffic.js';
 
@@ -61,11 +63,14 @@ class RacingGame {
     this._tmpPos = new THREE.Vector3();
     this._tmpLook = new THREE.Vector3();
     this._tmpOff = new THREE.Vector3();
+    this._shadowX = new THREE.Vector3();
+    this._shadowY = new THREE.Vector3();
     this.camBank = 0;
     this.smoothDt = 1 / 60;
 
     this.audio = new SoundEngine();
     this.effects = new EffectsManager(this.scene);
+    this.vehicleGlow = new VehicleGlow(this.scene);
     this.hud = new HudController();
     this.records = loadRecords();
     this.leaderboard = loadLeaderboard();
@@ -146,8 +151,7 @@ class RacingGame {
     };
 
     try {
-      const initTrackId = TRACK_DEFS[this.selectedTrackIdx].id;
-      await preloadAllGameAssets(initTrackId, ({ pct, label, detail }) => {
+      await preloadAllGameAssets(({ pct, label, detail }) => {
         setProgress(pct, label, detail);
       });
 
@@ -232,6 +236,16 @@ class RacingGame {
 
   // Reflections: use the finished HDRI map if there is one, otherwise a procedural sky until it loads
   applyEnvironment(def) {
+    if (def.theme !== 'night') {
+      // By day everything reflects the very sky that is drawn above the track
+      if (!this.envCache.has(def.id)) {
+        const { scene, dispose } = createSkyEnvironment(def);
+        this.envCache.set(def.id, this.pmrem.fromScene(scene, 0, 0.1, 100));
+        dispose();
+      }
+      this.scene.environment = this.envCache.get(def.id).texture;
+      return;
+    }
     const url = getHDRIUrl(def.id);
     const bake = (hdrTex) => {
       if (!this.envCache.has(url)) {
@@ -271,10 +285,11 @@ class RacingGame {
     const key = `${id}|${spec.id}|${underglow}`;
     let mesh = this.carPool.get(key);
     if (!mesh || (!mesh.isFerrari && getCarTemplate(spec.id))) {
-      mesh = createCarMesh(color, stripe, { carId: spec.id, addHeadlightBeam, underglow, isPlayer });
+      mesh = createCarMesh(color, stripe, { carId: spec.id, addHeadlightBeam, underglow, isPlayer, sunShadow: !underglow && !LITE });
       this.carPool.set(key, mesh);
     }
     mesh.root.visible = true;
+    mesh.root.rotation.set(0, 0, 0);
     mesh.body.rotation.set(0, 0, 0);
     mesh.flameL.visible = false;
     mesh.flameR.visible = false;
@@ -599,7 +614,7 @@ class RacingGame {
       this.track = buildTrack(def);
       this.scene.add(this.track.group);
       this.scene.fog = new THREE.FogExp2(def.fogColor, def.fogDensity);
-      this.scene.background = new THREE.Color(def.skyHorizon);
+      this.scene.background = new THREE.Color(def.fogColor);
       this.renderer.toneMappingExposure = def.theme === 'night' ? 1.18 : def.theme === 'alpine' ? 1.02 : 1.04;
       this.applyEnvironment(def);
       this.resolution.reset();
@@ -959,29 +974,36 @@ class RacingGame {
     }
   }
 
-  // The scenery casting shadows is static, so the shadow map is only redrawn when it moves along
-  // with the player, in coarse 4.0-unit steps (which also stops shadow flicker completely!)
+  // The shadow map covers the area ahead of the player. It moves in whole texels of the map, so the
+  // shadows of static scenery stay perfectly still while driving.
   updateShadows() {
-    const snap = 4.0;
+    const { sun, def, marshal } = this.track;
     const pos = this.player.pos;
-    const sx = Math.round(pos.x / snap) * snap;
-    const sy = Math.round(pos.y / snap) * snap;
-    const sz = Math.round(pos.z / snap) * snap;
+    const movingCasters = def.theme !== 'night' && !LITE; // cars and traffic cast sun shadows
+    const cam = sun.shadow.camera;
+    const texel = (cam.right - cam.left) / sun.shadow.mapSize.x;
+    const step = movingCasters ? texel : texel * Math.ceil(4 / texel);
+
+    const toSun = this._tmpOff.copy(def.sunPos).normalize();
+    const right = this._shadowX.set(0, 1, 0).cross(toSun).normalize();
+    const up = this._shadowY.crossVectors(toSun, right);
+    this.camera.getWorldDirection(this._tmpLook).setY(0).normalize();
+    const focus = this._tmpPos.copy(pos).addScaledVector(this._tmpLook, 45);
+    const x = Math.round(focus.dot(right) / step) * step;
+    const y = Math.round(focus.dot(up) / step) * step;
+
     const last = this.shadowAnchor;
-    if (!last || last.x !== sx || last.y !== sy || last.z !== sz) {
-      this.shadowAnchor = { x: sx, y: sy, z: sz };
-      const { sun, def } = this.track;
-      this._tmpOff.copy(def.sunPos).normalize().multiplyScalar(140);
-      sun.target.position.set(sx, sy, sz);
-      sun.position.set(sx + this._tmpOff.x, sy + this._tmpOff.y, sz + this._tmpOff.z);
+    const moved = !last || last.x !== x || last.y !== y;
+    if (moved) {
+      this.shadowAnchor = { x, y };
+      sun.target.position.copy(right).multiplyScalar(x).addScaledVector(up, y).addScaledVector(toSun, focus.dot(toSun));
+      sun.position.copy(sun.target.position).addScaledVector(toSun, 200);
       sun.target.updateMatrixWorld();
-      this.renderer.shadowMap.needsUpdate = true;
-      return;
     }
-    // Moving casters: the marshal's waving flag when nearby, and the fallback cars (no GLB)
+    // Otherwise only the marshal's waving flag and the fallback cars (no GLB) move
     this.shadowTick = (this.shadowTick || 0) + 1;
-    const nearMarshal = this.track.marshal.root.position.distanceToSquared(pos) < 90 * 90;
-    if ((nearMarshal && this.shadowTick % 4 === 0) || this.racers.some((r) => !r.mesh.isFerrari)) {
+    const nearMarshal = marshal.root.position.distanceToSquared(pos) < 90 * 90;
+    if (moved || movingCasters || (nearMarshal && this.shadowTick % 4 === 0) || this.racers.some((r) => !r.mesh.isFerrari)) {
       this.renderer.shadowMap.needsUpdate = true;
     }
   }
@@ -995,6 +1017,11 @@ class RacingGame {
   }
 
   updateTrackAtmosphere(now, dt = 1 / 60) {
+    sceneTime.value = now * 0.001; // clouds, wind and crowd are animated on the GPU
+    if (this.track) {
+      this.track.setCheer(this.celebrating ? 1 : this.state === 'countdown' ? 0.7 : 0.3);
+      this.vehicleGlow.update(this.track.def.theme === 'night', this.racers, this.traffic, this.camera);
+    }
     // Update animated Race Starter Flag Marshal (raises flag on countdown, slashes GO, waves on finish/win!)
     if (this.track && this.track.marshal) {
       this.track.marshal.update(dt, this.state, this.countdownTimer, this.celebrating);
@@ -1009,15 +1036,6 @@ class RacingGame {
       this.track.flags.forEach((f, idx) => {
         f.rotation.y = Math.sin(t + idx * 1.1) * 0.16;
       });
-    }
-    // Animated shimmering ocean / harbor water ripples
-    if (this.track && this.track.waterBump) {
-      this.track.waterBump.offset.x = (now * 0.000045) % 1;
-      this.track.waterBump.offset.y = (now * 0.000028) % 1;
-    }
-    // Slowly drifting atmospheric clouds
-    if (this.track && this.track.clouds) {
-      this.track.clouds.rotation.y = now * 0.000018;
     }
     // Blinking aviation beacons on tall Neon Harbor skyscrapers
     if (this.track && this.track.beacons && this.track.beacons.length) {
@@ -1194,7 +1212,7 @@ class RacingGame {
           t: this.raceTime,
           racers: this.racers.map((r) => ({
             x: r.pos.x, y: r.pos.y, z: r.pos.z,
-            yaw: r.yaw, roll: r.roll, pitch: r.pitch, boost: r.boosting,
+            yaw: r.yaw, roll: r.roll, pitch: r.pitch, slope: r.slope || 0, boost: r.boosting,
           })),
         });
       }
@@ -1270,7 +1288,7 @@ class RacingGame {
         r.pos.set(x, y, z);
         r.yaw = yaw;
         r.mesh.root.position.set(x, y, z);
-        r.mesh.root.rotation.y = yaw;
+        r.mesh.root.rotation.set(-THREE.MathUtils.lerp(s0.slope, s1.slope, a), yaw, 0, 'YXZ');
         r.mesh.body.rotation.z = THREE.MathUtils.lerp(s0.roll, s1.roll, a);
         r.mesh.body.rotation.x = THREE.MathUtils.lerp(s0.pitch, s1.pitch, a);
         r.mesh.flameL.visible = s0.boost;

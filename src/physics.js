@@ -312,14 +312,18 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
 
   const m = racer.mesh;
   m.root.position.set(racer.pos.x, racer.pos.y + curbShake, racer.pos.z);
-  m.root.rotation.y = racer.yaw;
+  // Lean with the slope of the road, seen along the direction the car points
+  const slope = Math.sin(racer.yaw) * q.tangent.x * q.tangent.y + Math.cos(racer.yaw) * q.tangent.z * q.tangent.y;
+  racer.slope = THREE.MathUtils.lerp(racer.slope || 0, slope, Math.min(1, dt * 12));
+  m.root.rotation.set(-racer.slope, racer.yaw, 0, 'YXZ');
   m.body.rotation.z = racer.roll;
   m.body.rotation.x = racer.pitch;
 
   m.frontPivots.forEach((p) => { p.rotation.y = racer.steerVisual; });
   m.wheels.forEach((w) => { w.rotation.x = racer.wheelSpin; });
 
-  m.tailMat.color.setHex(controls.brake > 0 || isDriftingInput ? 0xff2222 : 0x700c0c);
+  racer.braking = controls.brake > 0 || isDriftingInput;
+  m.tailMat.color.setHex(racer.braking ? 0xff2222 : 0x700c0c);
 
   const flameOn = racer.boosting;
   m.flameL.visible = flameOn;

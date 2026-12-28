@@ -96,16 +96,14 @@ export function preloadMarshal() {
   return cache.marshalPromise;
 }
 
+// Night tracks reflect city lights from a photo, day tracks reflect their own sky (see main.js)
 const HDRI_URLS = {
-  suncoast: '/hdri/suncoast.hdr',
-  alpine: '/hdri/alpine.hdr',
   neon: '/hdri/night.hdr',
   tokyo: '/hdri/night.hdr',
 };
 
-// Tracks sharing a sky share one HDRI
 export function getHDRIUrl(themeId) {
-  return HDRI_URLS[themeId] || HDRI_URLS.suncoast;
+  return HDRI_URLS[themeId];
 }
 
 export function getLoadedHDRI(themeId) {
@@ -171,15 +169,14 @@ export function getPBRSet(name, repeatX = 1, repeatY = 1) {
 }
 
 // Progress-tracked preloader for smooth, stall-free startup experience
-export async function preloadAllGameAssets(initialTrackId = 'suncoast', onProgress = () => {}) {
+export async function preloadAllGameAssets(onProgress = () => {}) {
   const tasks = [
     { label: 'FERRARI 458 ITALIA', detail: 'Streaming supercar geometry...', run: () => preloadCarModel('viper') },
     { label: 'PORSCHE 911 GT', detail: 'Streaming coupe geometry...', run: () => preloadCarModel('apex911') },
     { label: 'VALKYRIE CONCEPT', detail: 'Streaming hypercar geometry...', run: () => preloadCarModel('valkyrie') },
     { label: 'RACE STARTER MARSHAL', detail: 'Preparing trackside marshal...', run: () => preloadMarshal() },
-    { label: 'SUNCOAST HDRI SKY', detail: 'Loading 360° reflections...', run: () => loadHDRI(initialTrackId) },
-    { label: 'ASPHALT PBR MAPS', detail: 'Loading road textures...', run: () => withTimeout(getPBRSet('asphalt', 1, 1).ready, 8000) },
-    { label: 'TERRAIN PBR MAPS', detail: 'Loading grass & bark textures...', run: () => withTimeout(Promise.all([getPBRSet('grass', 38, 38).ready, getPBRSet('bark', 1, 3).ready]), 8000) },
+    { label: 'ASPHALT PBR MAPS', detail: 'Loading road textures...', run: () => withTimeout(getPBRSet('asphalt', 5, 5).ready, 8000) },
+    { label: 'TERRAIN PBR MAPS', detail: 'Loading grass & bark textures...', run: () => withTimeout(Promise.all([getPBRSet('grass', 60, 60).ready, getPBRSet('bark', 1, 3).ready]), 8000) },
   ];
 
   let completed = 0;

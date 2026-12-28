@@ -121,7 +121,7 @@ export function batchStaticGroup(group, { dynamic = [], cellSize = 170 } = {}) {
   const buckets = new Map();
   const visit = (obj) => {
     if (keep.has(obj)) return;
-    if (obj.isMesh && !Array.isArray(obj.material) && obj.children.length === 0) {
+    if (obj.isMesh && !obj.isInstancedMesh && !Array.isArray(obj.material) && obj.children.length === 0) {
       const g = obj.geometry;
       if (!g.boundingSphere) g.computeBoundingSphere();
       const isLarge = g.boundingSphere.radius > cellSize;

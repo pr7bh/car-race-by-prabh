@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeMeshes } from './batching.js';
+import { LITE } from './scenery.js';
 import { createContactShadowTexture, createHeadlightConeTexture } from './textures.js';
 
 const profileCache = {};
@@ -327,7 +328,9 @@ export function createTrafficMesh(type, colorHex, { nightMode = false } = {}) {
       : material === MATS.tail ? tailMat
       : material === MATS.hazard ? hazardMat
       : material;
-    body.add(new THREE.Mesh(geometry, own));
+    const part = new THREE.Mesh(geometry, own);
+    part.castShadow = material === MATS.paint && !nightMode && !LITE;
+    body.add(part);
   }
 
   const wheels = proto.spokePos.map(([x, y, z]) => {
@@ -577,7 +580,7 @@ export function stepTraffic(traffic, track, dt, effects) {
     v.wheelSpin += v.speed * dt * 2.1;
 
     v.mesh.root.position.copy(v.pos);
-    v.mesh.root.rotation.y = v.yaw;
+    v.mesh.root.rotation.set(-THREE.MathUtils.lerp(s0.tangent.y, s1.tangent.y, frac) * v.dirSign, v.yaw, 0, 'YXZ');
     v.mesh.body.rotation.z = 0;
     v.mesh.wheels.forEach((w) => { w.rotation.x = v.wheelSpin; });
     v.mesh.tailMat.color.setHex(v.braking ? 0xff2222 : 0x991212);

@@ -234,17 +234,13 @@ export function createBarrierPBR(theme = 'day') {
   return { map: wrap(diffC, true), bumpMap: wrap(bumpC, false) };
 }
 
-export function createGroundPBR(baseColor, altColor, gridLine = null) {
+export function createGroundTexture(baseColor, altColor, gridLine = null) {
   const S = 512;
   const diffC = makeCanvas(S, S);
-  const bumpC = makeCanvas(S, S);
   const d = diffC.getContext('2d');
-  const b = bumpC.getContext('2d');
 
   d.fillStyle = baseColor;
   d.fillRect(0, 0, S, S);
-  b.fillStyle = '#808080';
-  b.fillRect(0, 0, S, S);
 
   for (let i = 0; i < 20000; i++) {
     const x = Math.random() * S;
@@ -253,13 +249,8 @@ export function createGroundPBR(baseColor, altColor, gridLine = null) {
     d.fillStyle = altColor;
     d.globalAlpha = 0.08 + Math.random() * 0.16;
     d.fillRect(x, y, sz, sz);
-    const bv = 75 + Math.floor(Math.random() * 110);
-    b.fillStyle = `rgb(${bv},${bv},${bv})`;
-    b.globalAlpha = 0.3;
-    b.fillRect(x, y, sz, sz);
   }
   d.globalAlpha = 1;
-  b.globalAlpha = 1;
 
   if (gridLine) {
     d.strokeStyle = gridLine;
@@ -276,38 +267,11 @@ export function createGroundPBR(baseColor, altColor, gridLine = null) {
     }
   }
 
-  const wrap = (canvas, isColor) => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(38, 38);
-    tex.anisotropy = 8;
-    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  };
-  return { map: wrap(diffC, true), bumpMap: wrap(bumpC, false) };
-}
-
-export function createWaterBumpTexture() {
-  const S = 512;
-  const c = makeCanvas(S, S);
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#808080';
-  ctx.fillRect(0, 0, S, S);
-  for (let i = 0; i < 650; i++) {
-    const x = Math.random() * S;
-    const y = Math.random() * S;
-    const w = 18 + Math.random() * 48;
-    const h = 4 + Math.random() * 9;
-    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(220,220,220,0.18)' : 'rgba(40,40,40,0.18)';
-    ctx.beginPath();
-    ctx.ellipse(x, y, w, h, Math.random() * 0.25, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(18, 18);
+  const tex = new THREE.CanvasTexture(diffC);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(38, 38);
+  tex.anisotropy = 8;
+  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -542,110 +506,4 @@ export function createEnvTexture(topColor, horizonColor, bottomColor) {
   tex.mapping = THREE.EquirectangularReflectionMapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
-}
-
-// Atmospheric Rayleigh/Mie scattering sky dome shader
-export function createSkyDome(topColor, horizonColor, bottomColor, sunDir, sunColor = '#fff2cf', theme = 'day') {
-  const group = new THREE.Group();
-  const sDir = (sunDir ? sunDir.clone() : new THREE.Vector3(0.4, 0.3, -1)).normalize();
-
-  const skyMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-    uniforms: {
-      topColor: { value: new THREE.Color(topColor) },
-      horizonColor: { value: new THREE.Color(horizonColor) },
-      bottomColor: { value: new THREE.Color(bottomColor) },
-      sunDir: { value: sDir },
-      sunColor: { value: new THREE.Color(sunColor) },
-      mieStrength: { value: theme === 'night' ? 0.22 : 0.72 },
-    },
-    vertexShader: `
-      varying vec3 vWorldDir;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldDir = normalize(position);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 topColor;
-      uniform vec3 horizonColor;
-      uniform vec3 bottomColor;
-      uniform vec3 sunDir;
-      uniform vec3 sunColor;
-      uniform float mieStrength;
-      varying vec3 vWorldDir;
-      void main() {
-        float h = vWorldDir.y;
-        vec3 col = h >= 0.0
-          ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.52))
-          : mix(horizonColor, bottomColor, clamp(-h * 4.5, 0.0, 1.0));
-        float sunDot = max(dot(normalize(vWorldDir), sunDir), 0.0);
-        // Atmospheric horizon scattering glow
-        float horizonGlow = pow(1.0 - abs(h), 4.0) * 0.25 * mieStrength;
-        col += sunColor * horizonGlow * pow(sunDot, 2.0);
-        // Sun Mie halo & crisp disc
-        col += sunColor * pow(sunDot, 16.0) * 0.28 * mieStrength;
-        col += sunColor * pow(sunDot, 260.0) * 1.45;
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
-
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(980, 36, 24), skyMat);
-  dome.renderOrder = 10; // after other opaque objects, so hidden sky pixels are never shaded
-  group.add(dome);
-
-  if (theme === 'night') {
-    const starPositions = new Float32Array(900 * 3);
-    for (let i = 0; i < 900; i++) {
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.random() * Math.PI * 0.44;
-      const r = 890;
-      starPositions[i * 3] = Math.sin(phi) * Math.cos(theta) * r;
-      starPositions[i * 3 + 1] = Math.cos(phi) * r + 30;
-      starPositions[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * r;
-    }
-    const sGeo = new THREE.BufferGeometry();
-    sGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
-    const stars = new THREE.Points(
-      sGeo,
-      new THREE.PointsMaterial({ color: 0xecf5ff, size: 2.5, fog: false, transparent: true, opacity: 0.9 })
-    );
-    group.add(stars);
-  } else {
-    // Realistic soft billowing cloud sprites drifting high above
-    const clouds = new THREE.Group();
-    const cc = makeCanvas(256, 128);
-    const cctx = cc.getContext('2d');
-    const blobs = [
-      [85, 76, 48], [130, 56, 56], [176, 76, 44], [116, 82, 42], [156, 80, 38],
-    ];
-    blobs.forEach(([bx, by, br]) => {
-      const g = cctx.createRadialGradient(bx, by, 4, bx, by, br);
-      g.addColorStop(0, theme === 'alpine' ? 'rgba(244,248,255,0.85)' : 'rgba(255,246,232,0.92)');
-      g.addColorStop(0.55, theme === 'alpine' ? 'rgba(218,229,244,0.45)' : 'rgba(250,218,186,0.48)');
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      cctx.fillStyle = g;
-      cctx.fillRect(0, 0, 256, 128);
-    });
-    const cloudTex = new THREE.CanvasTexture(cc);
-    cloudTex.colorSpace = THREE.SRGBColorSpace;
-    const cloudMat = new THREE.SpriteMaterial({ map: cloudTex, transparent: true, opacity: 0.78, fog: false, depthWrite: false });
-    for (let i = 0; i < 22; i++) {
-      const ang = (i / 22) * Math.PI * 2 + Math.random() * 0.25;
-      const dist = 420 + Math.random() * 290;
-      const sp = new THREE.Sprite(cloudMat);
-      sp.position.set(Math.cos(ang) * dist, 115 + Math.random() * 115, Math.sin(ang) * dist);
-      const sc = 135 + Math.random() * 115;
-      sp.scale.set(sc * 1.9, sc * 0.9, 1);
-      clouds.add(sp);
-    }
-    group.userData.clouds = clouds;
-    group.add(clouds);
-  }
-
-  return group;
 }

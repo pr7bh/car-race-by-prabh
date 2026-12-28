@@ -1,4 +1,24 @@
 import * as THREE from 'three';
+import { addWind } from './scenery.js';
+
+const _n = new THREE.Vector3();
+const _m3 = new THREE.Matrix3();
+
+// Copy of a leaf card whose normals point away from the crown's center: the whole crown is then
+// shaded like one soft volume instead of a pile of flat cards
+function roundedCard(geometry, matrix, center, lift = 0.35) {
+  const geo = geometry.clone();
+  const pos = geo.attributes.position;
+  const nor = geo.attributes.normal;
+  _m3.setFromMatrix4(matrix).transpose();
+  for (let i = 0; i < pos.count; i++) {
+    _n.fromBufferAttribute(pos, i).applyMatrix4(matrix).sub(center).normalize();
+    _n.y += lift;
+    _n.normalize().applyMatrix3(_m3).normalize();
+    nor.setXYZ(i, _n.x, _n.y, _n.z);
+  }
+  return geo;
+}
 
 function makeCanvas(w, h) {
   const c = document.createElement('canvas');
@@ -102,7 +122,7 @@ export function createPalmFrondTexture() {
     const len = 28 + envelope * 94;
 
     for (const side of [-1, 1]) {
-      ctx.fillStyle = i % 2 === 0 ? '#3f782b' : (f > 0.55 ? '#5b9435' : '#2f5f21');
+      ctx.fillStyle = i % 2 === 0 ? '#5a9a38' : (f > 0.55 ? '#7dba48' : '#437d2c');
       ctx.beginPath();
       ctx.moveTo(W / 2, y);
       ctx.quadraticCurveTo(W / 2 + side * len * 0.58, y - 14 - f * 10, W / 2 + side * len, y + 18 - f * 26);
@@ -140,8 +160,8 @@ export function createPineBoughTexture(withSnow = true) {
 
       for (const side of [-1, 1]) {
         const na = ang + side * (0.65 + Math.random() * 0.45);
-        ctx.strokeStyle = d > len * 0.65 ? '#2f5d42' : '#1b3d2b';
-        ctx.lineWidth = 4.2;
+        ctx.strokeStyle = d > len * 0.65 ? '#5f8f6a' : '#3c6a4a';
+        ctx.lineWidth = 6;
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(bx, by);
@@ -149,7 +169,7 @@ export function createPineBoughTexture(withSnow = true) {
         ctx.stroke();
 
         // Natural light snow dusting on outer alpine bough tips
-        if (withSnow && d > len * 0.55 && Math.random() > 0.58) {
+        if (withSnow && d > len * 0.3 && Math.random() > 0.42) {
           ctx.strokeStyle = 'rgba(236, 244, 252, 0.85)';
           ctx.lineWidth = 3.2;
           ctx.beginPath();
@@ -177,46 +197,52 @@ export function createPineBoughTexture(withSnow = true) {
 
 // Create shared material & geometry kit once per track
 export function createTreeFactory(barkPBR, theme = 'day') {
-  const barkMat = new THREE.MeshStandardMaterial({
+  const barkMat = new THREE.MeshLambertMaterial({
     map: barkPBR.map,
     normalMap: barkPBR.normalMap,
-    roughnessMap: barkPBR.roughnessMap,
-    roughness: 0.96,
-    metalness: 0.02,
   });
 
   const leafTex = createLeafClusterTexture(
     theme === 'day'
-      ? ['#21451b', '#2f6123', '#498332', '#64a13f']
+      ? ['#2c5a20', '#42802c', '#66a53c', '#8cc452']
       : ['#1f4030', '#2d5740', '#3f7252', '#528763']
   );
-  const leafMat = new THREE.MeshStandardMaterial({
+  const leafMat = addWind(new THREE.MeshLambertMaterial({
     map: leafTex,
     alphaTest: 0.42,
     side: THREE.DoubleSide,
-    roughness: 0.82,
-    metalness: 0.0,
-  });
+  }), 0.07);
 
   const palmTex = createPalmFrondTexture();
-  const palmMat = new THREE.MeshStandardMaterial({
+  const palmMat = addWind(new THREE.MeshLambertMaterial({
     map: palmTex,
     alphaTest: 0.38,
     side: THREE.DoubleSide,
-    roughness: 0.72,
-  });
+  }), 0.12);
 
   const pineTex = createPineBoughTexture(theme === 'alpine');
-  const pineMat = new THREE.MeshStandardMaterial({
+  const pineMat = addWind(new THREE.MeshLambertMaterial({
     map: pineTex,
     alphaTest: 0.36,
     side: THREE.DoubleSide,
-    roughness: 0.88,
-  });
+  }), 0.03);
 
   const cardGeo = new THREE.PlaneGeometry(4.6, 4.6);
-  const boughGeo = new THREE.PlaneGeometry(6.8, 6.8);
+  // Drooping boughs: a flat plane would vanish when seen from the side
+  const boughGeo = new THREE.PlaneGeometry(6.8, 6.8, 4, 4);
   boughGeo.rotateX(-Math.PI / 2);
+  {
+    const bp = boughGeo.attributes.position;
+    const bn = boughGeo.attributes.normal;
+    for (let i = 0; i < bp.count; i++) {
+      const x = bp.getX(i);
+      const z = bp.getZ(i);
+      const r = Math.hypot(x, z);
+      bp.setY(i, -0.36 * r - 0.035 * r * r);
+      _n.set(x * 0.32, 1, z * 0.32).normalize();
+      bn.setXYZ(i, _n.x, _n.y, _n.z);
+    }
+  }
 
   // Curved palm frond geometry
   const frondGeo = new THREE.PlaneGeometry(2.1, 5.2, 2, 8);
@@ -248,6 +274,7 @@ export function createTreeFactory(barkPBR, theme = 'day') {
     g.add(trunk);
 
     // 4 angled branching limbs supporting lush overlapping leaf cards
+    const crownCenter = new THREE.Vector3(0, h + 0.4, 0);
     const branchTips = [new THREE.Vector3(0, h + 1.8, 0)];
     for (let b = 0; b < 4; b++) {
       const ang = (b / 4) * Math.PI * 2 + rand() * 0.5;
@@ -273,6 +300,9 @@ export function createTreeFactory(barkPBR, theme = 'day') {
         card.rotation.z = (rand() - 0.5) * 0.4;
         const cs = (idx === 0 ? 1.1 : 0.88) + rand() * 0.24;
         card.scale.setScalar(cs);
+        card.updateMatrix();
+        card.geometry = roundedCard(cardGeo, card.matrix, crownCenter);
+        card.castShadow = true;
         g.add(card);
       }
     });
@@ -290,18 +320,23 @@ export function createTreeFactory(barkPBR, theme = 'day') {
       new THREE.Vector3(1.15, h * 0.72, 0.05),
       new THREE.Vector3(1.55, h, -0.1),
     ]);
-    const trunk = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.34, 8, false), barkMat);
+    const trunk = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.24, 7, false), barkMat);
     trunk.castShadow = true;
     g.add(trunk);
 
     const crown = new THREE.Group();
     crown.position.set(1.55, h - 0.15, -0.1);
-    const frondCount = 11;
+    const crownBelow = new THREE.Vector3(0, -2.5, 0);
+    const frondCount = 17;
     for (let i = 0; i < frondCount; i++) {
       const ang = (i / frondCount) * Math.PI * 2 + rand() * 0.2;
       const frond = new THREE.Mesh(frondGeo, palmMat);
-      frond.rotation.y = ang;
-      frond.rotation.x = (i % 3 === 0 ? 0.55 : i % 3 === 1 ? 0.92 : 1.28) + (rand() - 0.5) * 0.15;
+      // Lean outwards after turning, so that the fronds fan out in every direction
+      frond.rotation.set([0.45, 0.85, 1.2][i % 3] + (rand() - 0.5) * 0.2, ang * 3, 0, 'YXZ');
+      frond.scale.setScalar(0.92 + rand() * 0.25);
+      frond.updateMatrix();
+      frond.geometry = roundedCard(frondGeo, frond.matrix, crownBelow, 0.8);
+      frond.castShadow = true;
       crown.add(frond);
     }
     g.add(crown);
@@ -318,17 +353,18 @@ export function createTreeFactory(barkPBR, theme = 'day') {
     trunk.castShadow = true;
     g.add(trunk);
 
-    // 9 tiered radiating alpha-cutout pine bough whorls
-    const tiers = 9;
+    // Tiered, drooping alpha-cutout pine bough whorls
+    const tiers = 12;
     for (let t = 0; t < tiers; t++) {
       const f = t / (tiers - 1);
-      const y = h * (0.24 + f * 0.74);
+      const y = h * (0.28 + f * 0.78);
       const radiusScale = 1.15 * (1 - f * 0.76) + 0.16;
       const bough = new THREE.Mesh(boughGeo, pineMat);
       bough.position.y = y;
       bough.rotation.y = t * 1.17 + rand() * 0.3;
       bough.rotation.x = (rand() - 0.5) * 0.08;
       bough.scale.setScalar(radiusScale);
+      bough.castShadow = true;
       g.add(bough);
     }
     g.scale.setScalar(scale);
