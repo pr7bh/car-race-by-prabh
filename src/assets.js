@@ -75,10 +75,11 @@ export function preloadAllCars(onEachLoaded = null) {
   );
 }
 
-export function preloadMarshal() {
+// Resolves whenever the race starter arrives, even after the loading screen stopped waiting
+export function loadMarshal() {
   if (cache.marshal) return Promise.resolve(cache.marshal);
   if (cache.marshalPromise) return cache.marshalPromise;
-  const raw = new Promise((resolve) => {
+  cache.marshalPromise = new Promise((resolve) => {
     gltfLoader.load(
       '/models/marshal.glb',
       (gltf) => {
@@ -92,8 +93,11 @@ export function preloadMarshal() {
       }
     );
   });
-  cache.marshalPromise = withTimeout(raw, 12000, null);
   return cache.marshalPromise;
+}
+
+export function preloadMarshal() {
+  return withTimeout(loadMarshal(), 12000, null);
 }
 
 // Night tracks reflect city lights from a photo, day tracks reflect their own sky (see main.js)

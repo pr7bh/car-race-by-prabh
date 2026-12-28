@@ -11,6 +11,7 @@ import {
   resolveCarCollisions,
   stepCarPhysics,
 } from './physics.js';
+import { INTRO_TIME } from './marshal.js';
 import { buildTrack, TRACK_DEFS } from './tracks.js';
 import { LITE, VehicleGlow } from './scenery.js';
 import { createSkyEnvironment, sceneTime } from './sky.js';
@@ -20,6 +21,7 @@ import { resolveTrafficInteractions, spawnTraffic, stepTraffic } from './traffic
 const STORAGE_KEY = 'apex_gt_records_v1';
 const BOARD_KEY = 'apex_gt_leaderboard_v1';
 const DIFF_MULT = { easy: 0.84, normal: 0.96, hard: 1.06 };
+const COUNTDOWN = 3.2;
 const CAM_MODES = ['chase', 'far', 'hood'];
 const REPLAY_CAMS = ['HELI CAM', 'LOW WHEEL', 'CHASE CAM', 'APEX TV'];
 
@@ -62,6 +64,8 @@ class RacingGame {
     // Reusable scratch vectors (ZERO per-frame GC allocations -> buttery smooth frame pacing!)
     this._tmpPos = new THREE.Vector3();
     this._tmpLook = new THREE.Vector3();
+    this.marshalCue = {};
+    this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     this._tmpOff = new THREE.Vector3();
     this._shadowX = new THREE.Vector3();
     this._shadowY = new THREE.Vector3();
@@ -456,6 +460,7 @@ class RacingGame {
         e.preventDefault();
       }
       this.keys[e.code] = true;
+      if (e.code === 'Enter' || e.code === 'Space') this.skipIntro();
 
       if (e.code === 'KeyP' || e.code === 'Escape') {
         if (this.state === 'racing') this.pauseRace();
@@ -473,8 +478,10 @@ class RacingGame {
       this.keys[e.code] = false;
     });
 
+    this.canvas.addEventListener('pointerdown', () => this.skipIntro());
+
     // Buttons
-    document.getElementById('start-btn').addEventListener('click', () => this.startRace());
+    document.getElementById('start-btn').addEventListener('click', () => this.startRace(true));
     document.getElementById('btn-cam').addEventListener('click', () => this.cycleCamera());
     document.getElementById('btn-mute').addEventListener('click', () => this.toggleMute());
     document.getElementById('btn-pause').addEventListener('click', () => {
@@ -488,7 +495,7 @@ class RacingGame {
       this.selectedTrackIdx = (this.selectedTrackIdx + 1) % TRACK_DEFS.length;
       document.querySelectorAll('#track-selector .sel-card').forEach((b, i) => b.classList.toggle('active', i === this.selectedTrackIdx));
       this.updateMenuBestTime();
-      this.startRace();
+      this.startRace(true);
     });
     document.getElementById('btn-menu').addEventListener('click', () => this.returnToMenu());
     document.getElementById('btn-replay').addEventListener('click', () => this.startReplay());
@@ -687,7 +694,12 @@ class RacingGame {
     this.camera.lookAt(this.camLook);
   }
 
-  async startRace() {
+  // The starter walks onto the grid first, but nobody wants to wait for that on a restart
+  skipIntro() {
+    if (this.state === 'countdown') this.countdownTimer = Math.min(this.countdownTimer, COUNTDOWN);
+  }
+
+  async startRace(intro = false) {
     this.audio.unlock();
     if (this.startingRace) return;
     this.startingRace = true;
@@ -699,8 +711,9 @@ class RacingGame {
     this.replayFrames = [];
     this.replaySampleAccum = 0;
     this.celebrating = false;
-    this.countdownTimer = 3.2;
-    this.lastCountdownStep = 4;
+    this.countdownTimer = COUNTDOWN + (intro ? INTRO_TIME : 0);
+    this.lastCountdownStep = 0;
+    this.countdownText.textContent = '';
     this.state = 'countdown';
     document.getElementById('replay-overlay').classList.add('hidden');
 
@@ -961,6 +974,21 @@ class RacingGame {
       this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();
     }
+
+    // Start of the race: a low shot of the starter between the cars, back behind the player before GO
+    if (this.state === 'countdown' && !this.reducedMotion) {
+      const w = THREE.MathUtils.smoothstep(this.countdownTimer, 0.15, 1.35);
+      if (w > 0) {
+        let fov = this.track.marshal.frameShot(this.countdownTimer, this._tmpPos, this._tmpLook);
+        if (this.camera.aspect < 1.2) { // portrait screens: keep her arms in the picture
+          fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(fov / 2)) * 1.2 / this.camera.aspect));
+        }
+        this.camera.position.lerpVectors(this.camPos, this._tmpPos, w);
+        this.camera.lookAt(this._tmpLook.lerpVectors(this.camLook, this._tmpLook, w));
+        this.camera.fov = THREE.MathUtils.lerp(targetFov, fov, w);
+        this.camera.updateProjectionMatrix();
+      }
+    }
   }
 
   onPlayerImpact(strength, isHeavy = false, label = '') {
@@ -1000,9 +1028,9 @@ class RacingGame {
       sun.position.copy(sun.target.position).addScaledVector(toSun, 200);
       sun.target.updateMatrixWorld();
     }
-    // Otherwise only the marshal's waving flag and the fallback cars (no GLB) move
+    // Otherwise only the race starter and the fallback cars (no GLB) move
     this.shadowTick = (this.shadowTick || 0) + 1;
-    const nearMarshal = marshal.root.position.distanceToSquared(pos) < 90 * 90;
+    const nearMarshal = marshal.position.distanceToSquared(pos) < 90 * 90;
     if (moved || movingCasters || (nearMarshal && this.shadowTick % 4 === 0) || this.racers.some((r) => !r.mesh.isFerrari)) {
       this.renderer.shadowMap.needsUpdate = true;
     }
@@ -1022,9 +1050,16 @@ class RacingGame {
       this.track.setCheer(this.celebrating ? 1 : this.state === 'countdown' ? 0.7 : 0.3);
       this.vehicleGlow.update(this.track.def.theme === 'night', this.racers, this.traffic, this.camera);
     }
-    // Update animated Race Starter Flag Marshal (raises flag on countdown, slashes GO, waves on finish/win!)
+    // The race starter reacts to the countdown, the cars, the player's throttle and the result
     if (this.track && this.track.marshal) {
-      this.track.marshal.update(dt, this.state, this.countdownTimer, this.celebrating);
+      const cue = this.marshalCue;
+      cue.state = this.state;
+      cue.countdown = this.countdownTimer;
+      cue.won = this.celebrating;
+      cue.revving = this.state === 'countdown' && this.readPlayerControls().throttle > 0;
+      cue.player = this.player;
+      cue.cars = this.racers;
+      this.track.marshal.update(dt, cue);
     }
     if (this.track && this.player) {
       this.updateShadows();

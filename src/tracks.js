@@ -682,12 +682,15 @@ export function buildTrack(def) {
   pRight.position.x = barrierOffset - 0.4;
   gantry.add(pLeft, pRight);
 
-  // Female Race Starter Flag Marshal positioned visibly right beside the Start/Finish line!
-  const marshal = createRaceMarshal(def.theme === 'night' ? 0x00d4ff : 0xff2d20);
-  const marshalPos = s0.point.clone().addScaledVector(s0.right, barrierOffset - 2.35).addScaledVector(s0.tangent, -1.6);
-  marshal.root.position.copy(marshalPos);
-  // Angle toward approaching drivers & starting grid so her checkered flag reads clearly on countdown & finish!
-  marshal.root.rotation.y = startYaw + Math.PI * 0.72;
+  // Race starter: starts the race from the middle of the road, then watches from a podium at the line,
+  // angled toward the approaching cars
+  const marshal = createRaceMarshal({
+    accentHex: def.theme === 'night' ? 0x00d4ff : 0xff2d20,
+    start: s0,
+    podiumPos: s0.point.clone().addScaledVector(s0.right, barrierOffset - 2.35).addScaledVector(s0.tangent, -1.6),
+    podiumYaw: startYaw + Math.PI * 0.72,
+    roadHalf,
+  });
   group.add(marshal.root);
 
   const bannerTex = createBillboardTexture('APEX GT', def.name.toUpperCase(), '#101622', def.accent);
@@ -1352,6 +1355,7 @@ export function buildTrack(def) {
     if (depthMap) depthMap.dispose();
     sun.dispose();
     group.traverse((obj) => {
+      if (obj.isSkinnedMesh) obj.skeleton.dispose(); // every track has its own copy of the bones
       if (obj.userData.sharedAsset) return;
       if (obj.isInstancedMesh) obj.dispose();
       if (obj.geometry) obj.geometry.dispose();

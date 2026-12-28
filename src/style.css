@@ -610,7 +610,7 @@ kbd {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  padding: max(74px, 9vh) 0 max(26px, 5vh);
   pointer-events: none;
   gap: 12px;
 }
@@ -644,7 +644,7 @@ kbd {
 
 .countdown-text {
   font-family: var(--font-display);
-  font-size: clamp(78px, 14vw, 132px);
+  font-size: clamp(64px, 11vw, 112px);
   font-style: italic;
   font-weight: 900;
   line-height: 1;
@@ -656,7 +656,9 @@ kbd {
   text-shadow: 0 0 40px rgba(34, 230, 106, 0.65);
 }
 
+/* Kept clear of the middle of the screen, where the starter stands */
 .countdown-hint {
+  margin-top: auto;
   font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.18em;
@@ -664,6 +666,21 @@ kbd {
   background: rgba(0, 0, 0, 0.45);
   padding: 5px 12px;
   border-radius: 99px;
+}
+
+/* Phones: below the clock in portrait, beside the starter in landscape, hint above the touch buttons */
+@media (max-width: 600px) {
+  #countdown-overlay { padding-top: 118px; }
+  .countdown-hint { letter-spacing: 0.06em; font-size: 11px; }
+}
+@media (max-height: 480px) {
+  .countdown-text { position: absolute; top: 34%; left: 27%; }
+}
+@media (pointer: coarse) {
+  #countdown-overlay { padding-bottom: 34vh; }
+}
+@media (pointer: coarse) and (max-height: 480px) {
+  #countdown-overlay { padding-bottom: 66px; }
 }
 
 /* HUD */
