@@ -104,6 +104,7 @@ export function createRaceMarshal(accentHex = 0xff3b30) {
 
     charObj.traverse((child) => {
       if (child.isMesh) {
+        child.userData.sharedAsset = true; // GLB geometry & textures are reused by the next track
         child.castShadow = true;
         child.receiveShadow = true;
         if (child.material) {

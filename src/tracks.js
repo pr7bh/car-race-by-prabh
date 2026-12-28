@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getPBRSet } from './assets.js';
+import { batchStaticGroup } from './batching.js';
 import { createTreeFactory } from './foliage.js';
 import { createRaceMarshal } from './marshal.js';
 import {
@@ -636,7 +637,7 @@ export function buildTrack(def) {
   const standGroup = new THREE.Group();
   const standBody = new THREE.MeshStandardMaterial({ color: 0x262d3d, roughness: 0.7 });
   const roofMat = new THREE.MeshStandardMaterial({ color: 0xf0f4f8, roughness: 0.4 });
-  const seatColors = [0xff3b30, 0x00a8ff, 0xffd000, 0xffffff];
+  const seatMats = [0xff3b30, 0x00a8ff, 0xffd000, 0xffffff].map((color) => new THREE.MeshStandardMaterial({ color, roughness: 0.85 }));
   for (let side of [-1, 1]) {
     const sIdx = side === 1 ? 10 : SAMPLE_COUNT - 16;
     const st = samples[sIdx];
@@ -654,10 +655,7 @@ export function buildTrack(def) {
     gs.add(base);
 
     for (let r = 0; r < 4; r++) {
-      const rowMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(26, 0.9, 1.5),
-        new THREE.MeshStandardMaterial({ color: seatColors[r], roughness: 0.85 })
-      );
+      const rowMesh = new THREE.Mesh(new THREE.BoxGeometry(26, 0.9, 1.5), seatMats[r]);
       rowMesh.position.set(0, 1.6 + r * 1.4, -3.2 + r * 1.8);
       gs.add(rowMesh);
     }
@@ -676,6 +674,7 @@ export function buildTrack(def) {
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x3b4252, metalness: 0.6, roughness: 0.4 });
   const lampColor = def.theme === 'night' ? 0x8ef7ff : 0xfff5da;
   const lampMat = new THREE.MeshBasicMaterial({ color: lampColor });
+  const lamps = []; // positions of the glowing night lamps, lit by a small pool of real lights
   for (let i = 0; i < SAMPLE_COUNT; i += 24) {
     const s = samples[i];
     const side = (i / 24) % 2 === 0 ? 1 : -1;
@@ -699,10 +698,34 @@ export function buildTrack(def) {
     group.add(pole);
 
     if (def.theme === 'night' && i % 48 === 0) {
-      const pl = new THREE.PointLight(i % 96 === 0 ? 0x00d9ff : 0xff2fa8, 12, 55, 1.3);
-      pl.position.copy(base).add(new THREE.Vector3(0, 7.5, 0));
-      group.add(pl);
+      lamps.push({
+        position: base.clone().add(new THREE.Vector3(0, 7.5, 0)),
+        color: new THREE.Color(i % 96 === 0 ? 0x00d9ff : 0xff2fa8),
+        dist: 0,
+      });
     }
+  }
+
+  // Every light is evaluated for every pixel on screen, so only the lamps nearest the player get a
+  // real light. Each fades out before it is handed to another lamp, so the swap is never visible.
+  const lampLights = [];
+  for (let i = 0; i < Math.min(4, lamps.length); i++) {
+    const light = new THREE.PointLight(0xffffff, 0, 55, 1.3);
+    lampLights.push(light);
+    group.add(light);
+  }
+  function updateLamps(pos) {
+    if (!lampLights.length) return;
+    for (const lamp of lamps) lamp.dist = lamp.position.distanceTo(pos);
+    lamps.sort((a, b) => a.dist - b.dist);
+    const next = lamps[lampLights.length];
+    const limit = next ? next.dist : Infinity;
+    lampLights.forEach((light, i) => {
+      const lamp = lamps[i];
+      light.position.copy(lamp.position);
+      light.color.copy(lamp.color);
+      light.intensity = 12 * (next ? Math.min(1, (limit - lamp.dist) / (limit * 0.25)) : 1);
+    });
   }
 
   // Sponsor billboards on high-curvature apex outsides
@@ -712,6 +735,7 @@ export function buildTrack(def) {
     ['TURBO LAB', 'ENGINEERED SPEED', '#121a14', '#22e66a'],
     ['VORTEX', 'RACE SERIES', '#1e1910', '#ffc400'],
   ];
+  const adMats = adTexts.map(([t, sub, bg, ac]) => new THREE.MeshBasicMaterial({ map: createBillboardTexture(t, sub, bg, ac) }));
   let adCount = 0;
   for (let i = 20; i < SAMPLE_COUNT - 20; i += 32) {
     const s = samples[i];
@@ -721,12 +745,8 @@ export function buildTrack(def) {
     const outerSide = crossY > 0 ? 1 : -1;
     const pos = s.point.clone().addScaledVector(s.right, outerSide * (barrierOffset + 2.4));
 
-    const [t, sub, bg, ac] = adTexts[adCount % adTexts.length];
+    const board = new THREE.Mesh(new THREE.BoxGeometry(10.5, 3.2, 0.45), adMats[adCount % adMats.length]);
     adCount++;
-    const board = new THREE.Mesh(
-      new THREE.BoxGeometry(10.5, 3.2, 0.45),
-      new THREE.MeshBasicMaterial({ map: createBillboardTexture(t, sub, bg, ac) })
-    );
     board.position.copy(pos);
     board.position.y += 2.6;
     board.rotation.y = Math.atan2(s.tangent.x, s.tangent.z) + (outerSide === 1 ? -Math.PI / 2 : Math.PI / 2);
@@ -829,10 +849,10 @@ export function buildTrack(def) {
   }
 
   // Braking-zone distance marker boards (150 / 100 / 50) before sharp corners
-  const distTex = {
-    150: createDistanceBoardTexture('150'),
-    100: createDistanceBoardTexture('100'),
-    50: createDistanceBoardTexture('50'),
+  const distMats = {
+    150: new THREE.MeshBasicMaterial({ map: createDistanceBoardTexture('150') }),
+    100: new THREE.MeshBasicMaterial({ map: createDistanceBoardTexture('100') }),
+    50: new THREE.MeshBasicMaterial({ map: createDistanceBoardTexture('50') }),
   };
   for (let i = 20; i < SAMPLE_COUNT - 20; i += 24) {
     const s = samples[i];
@@ -844,10 +864,7 @@ export function buildTrack(def) {
         const bi = (i - (18 - idx * 6) + SAMPLE_COUNT) % SAMPLE_COUNT;
         const bs = samples[bi];
         const bPos = bs.point.clone().addScaledVector(bs.right, side * (barrierOffset + 1.2));
-        const b = new THREE.Mesh(
-          new THREE.BoxGeometry(1.1, 1.35, 0.14),
-          new THREE.MeshBasicMaterial({ map: distTex[m] })
-        );
+        const b = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.35, 0.14), distMats[m]);
         b.position.copy(bPos);
         b.position.y += 2.2;
         b.rotation.y = Math.atan2(-bs.tangent.x, -bs.tangent.z);
@@ -954,6 +971,35 @@ export function buildTrack(def) {
   const windowTexA = def.theme === 'night' ? createBuildingWindowTexture('#00f0ff') : null;
   const windowTexB = def.theme === 'night' ? createBuildingWindowTexture('#ff2fa8') : null;
 
+  // Scenery shares materials so it can be merged into a handful of draw calls
+  const isNight = def.theme === 'night';
+  const makeTowerMat = (tex) => new THREE.MeshStandardMaterial({
+    map: tex,
+    emissive: new THREE.Color(0xffffff),
+    emissiveMap: tex,
+    emissiveIntensity: 0.72,
+    roughness: 0.45,
+    metalness: 0.5,
+  });
+  const towerMatA = isNight ? makeTowerMat(windowTexA) : null;
+  const towerMatB = isNight ? makeTowerMat(windowTexB) : null;
+  const containerMats = isNight
+    ? [0xc9382b, 0x1b6ca8, 0xd89e1a].map((color) => new THREE.MeshStandardMaterial({ color, roughness: 0.65, metalness: 0.35 }))
+    : [];
+  const stripeMatA = isNight ? new THREE.MeshBasicMaterial({ color: 0x00f0ff }) : null;
+  const stripeMatB = isNight ? new THREE.MeshBasicMaterial({ color: 0xff2fa8 }) : null;
+  const antennaMat = isNight ? new THREE.MeshStandardMaterial({ color: 0x3b455a, metalness: 0.7 }) : null;
+  const beaconMat = isNight ? new THREE.MeshBasicMaterial({ color: 0xff2828 }) : null;
+  if (beaconMat) beacons.push(beaconMat); // all beacons blink in sync
+  const boulderMat = def.theme === 'alpine'
+    ? new THREE.MeshStandardMaterial({
+        map: rockPBR.map,
+        normalMap: rockPBR.normalMap,
+        roughnessMap: rockPBR.roughnessMap,
+        roughness: 0.94,
+      })
+    : null;
+
   const propTarget = def.theme === 'night' ? 80 : 145;
   let placed = 0;
   let attempts = 0;
@@ -980,20 +1026,7 @@ export function buildTrack(def) {
       const useA = rand() > 0.5;
       const bldg = new THREE.Mesh(
         new THREE.BoxGeometry(w, h, d),
-        isTower
-          ? new THREE.MeshStandardMaterial({
-              map: useA ? windowTexA : windowTexB,
-              emissive: new THREE.Color(0xffffff),
-              emissiveMap: useA ? windowTexA : windowTexB,
-              emissiveIntensity: 0.72,
-              roughness: 0.45,
-              metalness: 0.5,
-            })
-          : new THREE.MeshStandardMaterial({
-              color: [0xc9382b, 0x1b6ca8, 0xd89e1a][Math.floor(rand() * 3)],
-              roughness: 0.65,
-              metalness: 0.35,
-            })
+        isTower ? (useA ? towerMatA : towerMatB) : containerMats[Math.floor(rand() * 3)]
       );
       bldg.position.set(px, py + h * 0.5 - 1.5, pz);
       bldg.rotation.y = rand() * Math.PI;
@@ -1002,37 +1035,24 @@ export function buildTrack(def) {
       if (isTower) {
         const stripe = new THREE.Mesh(
           new THREE.BoxGeometry(w + 0.3, 0.8, d + 0.3),
-          new THREE.MeshBasicMaterial({ color: useA ? 0x00f0ff : 0xff2fa8 })
+          useA ? stripeMatA : stripeMatB
         );
         stripe.position.set(px, py + h - 3.2, pz);
         stripe.rotation.y = bldg.rotation.y;
         group.add(stripe);
 
         if (h > 58) {
-          const ant = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.12, 0.22, 12, 5),
-            new THREE.MeshStandardMaterial({ color: 0x3b455a, metalness: 0.7 })
-          );
+          const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.22, 12, 5), antennaMat);
           ant.position.set(px, py + h + 4.5, pz);
-          const bMat = new THREE.MeshBasicMaterial({ color: 0xff2828 });
-          const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.65, 8, 8), bMat);
+          const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.65, 8, 8), beaconMat);
           beacon.position.set(px, py + h + 10.6, pz);
-          beacons.push(bMat);
           group.add(ant, beacon);
         }
       }
     } else if (def.theme === 'alpine' && rand() > 0.72) {
       // Photorealistic rock boulder (Poly Haven rock PBR!)
       const r = 3.2 + rand() * 8.5;
-      const rock = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(r, 1),
-        new THREE.MeshStandardMaterial({
-          map: rockPBR.map,
-          normalMap: rockPBR.normalMap,
-          roughnessMap: rockPBR.roughnessMap,
-          roughness: 0.94,
-        })
-      );
+      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), boulderMat);
       rock.position.set(px, py + r * 0.36, pz);
       rock.scale.set(1.15, 0.78 + rand() * 0.8, 1.0);
       rock.rotation.set(rand(), rand(), rand());
@@ -1057,6 +1077,9 @@ export function buildTrack(def) {
     }
     placed++;
   }
+
+  // Thousands of small static props -> a few dozen merged meshes
+  batchStaticGroup(group, { dynamic: [sky, marshal.root, ...flags] });
 
   // Fast spatial query helper
   function query(x, z, hintIndex = null) {
@@ -1141,13 +1164,22 @@ export function buildTrack(def) {
     return { index: idx, position: pos, yaw, sample: s };
   }
 
+  // Free everything this track put on the GPU (assets cached for reuse are marked as shared)
   function dispose() {
     if (treeFactory) treeFactory.dispose();
+    sun.dispose();
     group.traverse((obj) => {
-      if (obj.geometry) obj.geometry.dispose();
+      if (obj.userData.sharedAsset) return;
+      if (obj.geometry && !obj.isSprite) obj.geometry.dispose();
       if (obj.material) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        mats.forEach((m) => m.dispose());
+        mats.forEach((m) => {
+          for (const key in m) {
+            const tex = m[key];
+            if (tex && tex.isTexture && !tex.userData.shared) tex.dispose();
+          }
+          m.dispose();
+        });
       }
     });
   }
@@ -1167,6 +1199,7 @@ export function buildTrack(def) {
     rain,
     clouds: sky.userData.clouds || null,
     beacons,
+    updateLamps,
     query,
     getStartSlot,
     dispose,

@@ -1,36 +1,52 @@
 import * as THREE from 'three';
 import { createSmokeTexture } from './textures.js';
 
+const _obj = new THREE.Object3D();
+const _color = new THREE.Color();
+const _right = new THREE.Vector3();
+const _up = new THREE.Vector3();
+const _fwd = new THREE.Vector3();
+
+// One InstancedMesh per effect type: a whole pool is a single draw call however many are alive
+function makePool(scene, geometry, material, capacity, { colored = false, renderOrder = 0 } = {}) {
+  const mesh = new THREE.InstancedMesh(geometry, material, capacity);
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  if (colored) {
+    mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3).fill(1), 3);
+    mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  }
+  mesh.count = 0;
+  mesh.visible = false;
+  mesh.frustumCulled = false; // instances are spread over the world
+  mesh.matrixAutoUpdate = false;
+  mesh.renderOrder = renderOrder;
+  scene.add(mesh);
+  return mesh;
+}
+
+// Upload only the instances in use
+function commit(attribute, count) {
+  attribute.clearUpdateRanges();
+  attribute.addUpdateRange(0, count * attribute.itemSize);
+  attribute.needsUpdate = true;
+}
+
 export class EffectsManager {
   constructor(scene) {
     this.scene = scene;
     this.smokeTex = createSmokeTexture();
 
     // Smoke / dust / spark sprite pool
-    this.particles = [];
     const MAX_P = 260;
-    const pGeo = new THREE.PlaneGeometry(1, 1);
-
+    this.particles = [];
     for (let i = 0; i < MAX_P; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        map: this.smokeTex,
-        color: 0xffffff,
-        transparent: true,
-        opacity: 0,
-        depthWrite: false,
-      });
-      const mesh = new THREE.Mesh(pGeo, mat);
-      mesh.visible = false;
-      scene.add(mesh);
       this.particles.push({
-        mesh,
-        mat,
         active: false,
         age: 0,
         life: 0.6,
-        vx: 0,
-        vy: 0,
-        vz: 0,
+        x: 0, y: 0, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        r: 1, g: 1, b: 1,
         gravity: 0,
         sizeStart: 0.6,
         sizeEnd: 2.2,
@@ -39,75 +55,91 @@ export class EffectsManager {
     }
     this.pCursor = 0;
 
+    const pGeo = new THREE.PlaneGeometry(1, 1);
+    this.pAlpha = new THREE.InstancedBufferAttribute(new Float32Array(MAX_P), 1);
+    this.pAlpha.setUsage(THREE.DynamicDrawUsage);
+    pGeo.setAttribute('instanceAlpha', this.pAlpha);
+    const pMat = new THREE.MeshBasicMaterial({ map: this.smokeTex, transparent: true, depthWrite: false });
+    // Per-instance opacity so every puff can fade on its own
+    pMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float instanceAlpha;')
+        .replace('#include <color_vertex>', '#include <color_vertex>\nvColor.a *= instanceAlpha;');
+    };
+    this.pMesh = makePool(scene, pGeo, pMat, MAX_P, { colored: true, renderOrder: 4 });
+
     // 3D tumbling crash debris pool (metallic/painted shards with gravity & bounce!)
+    const MAX_D = 64;
     this.debris = [];
-    const dGeo = new THREE.BoxGeometry(0.28, 0.08, 0.36);
-    for (let i = 0; i < 64; i++) {
-      const mat = new THREE.MeshStandardMaterial({
-        color: 0xd93025,
-        metalness: 0.6,
-        roughness: 0.35,
-      });
-      const m = new THREE.Mesh(dGeo, mat);
-      m.visible = false;
-      scene.add(m);
+    for (let i = 0; i < MAX_D; i++) {
       this.debris.push({
-        mesh: m,
-        mat,
         active: false,
         age: 0,
         life: 1.4,
+        x: 0, y: 0, z: 0,
+        ax: 0, ay: 0, az: 0,
         vx: 0, vy: 0, vz: 0,
         rx: 0, ry: 0, rz: 0,
+        scale: 1,
+        color: 0xd93025,
         groundY: 0,
       });
     }
     this.dCursor = 0;
+    this.dMesh = makePool(
+      scene,
+      new THREE.BoxGeometry(0.28, 0.08, 0.36),
+      new THREE.MeshStandardMaterial({ metalness: 0.6, roughness: 0.35 }),
+      MAX_D,
+      { colored: true }
+    );
 
     // 3D victory confetti pool
-    this.confetti = [];
-    const cGeo = new THREE.PlaneGeometry(0.32, 0.16);
+    const MAX_C = 160;
     const cPalette = [0xffc400, 0xff3b30, 0x00e5ff, 0xffffff, 0x22e66a, 0xff2fa8];
-    for (let i = 0; i < 160; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: cPalette[i % cPalette.length],
-        side: THREE.DoubleSide,
-      });
-      const m = new THREE.Mesh(cGeo, mat);
-      m.visible = false;
-      scene.add(m);
+    this.confetti = [];
+    for (let i = 0; i < MAX_C; i++) {
       this.confetti.push({
-        mesh: m,
         active: false,
         age: 0,
         life: 4.5,
+        x: 0, y: 0, z: 0,
+        ax: 0, ay: 0, az: 0,
         vx: 0, vy: 0, vz: 0,
         rx: 0, ry: 0, rz: 0,
+        color: cPalette[i % cPalette.length],
         sway: Math.random() * Math.PI * 2,
       });
     }
     this.cCursor = 0;
+    this.cMesh = makePool(
+      scene,
+      new THREE.PlaneGeometry(0.32, 0.16),
+      new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
+      MAX_C,
+      { colored: true }
+    );
 
     // Skid mark pool (flat dark quads aligned to asphalt)
-    this.skids = [];
-    const MAX_SKIDS = 260;
+    this.maxSkids = 260;
     const sGeo = new THREE.PlaneGeometry(0.46, 1.35);
     sGeo.rotateX(-Math.PI / 2);
-    const sMat = new THREE.MeshBasicMaterial({
-      color: 0x0b0d12,
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -3,
-    });
-    for (let i = 0; i < MAX_SKIDS; i++) {
-      const m = new THREE.Mesh(sGeo, sMat);
-      m.visible = false;
-      scene.add(m);
-      this.skids.push(m);
-    }
+    this.sMesh = makePool(
+      scene,
+      sGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x0b0d12,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+      }),
+      this.maxSkids,
+      { renderOrder: 0.5 }
+    );
     this.sCursor = 0;
+    this.skidsDirty = false;
   }
 
   emit({ x, y, z, vx = 0, vy = 1, vz = 0, gravity = 0, color = 0xe8edf2, sizeStart = 0.6, sizeEnd = 2.4, life = 0.55, opacity = 0.45 }) {
@@ -117,6 +149,9 @@ export class EffectsManager {
     p.active = true;
     p.age = 0;
     p.life = life;
+    p.x = x;
+    p.y = y;
+    p.z = z;
     p.vx = vx;
     p.vy = vy;
     p.vz = vz;
@@ -124,11 +159,10 @@ export class EffectsManager {
     p.sizeStart = sizeStart;
     p.sizeEnd = sizeEnd;
     p.opacity = opacity;
-    p.mat.color.setHex(color);
-    p.mat.opacity = opacity;
-    p.mesh.position.set(x, y, z);
-    p.mesh.scale.setScalar(sizeStart);
-    p.mesh.visible = true;
+    _color.setHex(color);
+    p.r = _color.r;
+    p.g = _color.g;
+    p.b = _color.b;
   }
 
   emitSparkBurst(x, y, z, count = 10) {
@@ -166,11 +200,11 @@ export class EffectsManager {
       d.rx = (Math.random() - 0.5) * 14;
       d.ry = (Math.random() - 0.5) * 14;
       d.rz = (Math.random() - 0.5) * 14;
-      d.mat.color.setHex(i % 3 === 0 ? 0xffc400 : i % 2 === 0 ? colorA : colorB);
-      d.mesh.position.set(x + (Math.random() - 0.5) * 0.8, y + 0.65, z + (Math.random() - 0.5) * 0.8);
-      const sc = 0.6 + Math.random() * 1.1;
-      d.mesh.scale.set(sc, sc, sc * 1.2);
-      d.mesh.visible = true;
+      d.color = i % 3 === 0 ? 0xffc400 : i % 2 === 0 ? colorA : colorB;
+      d.x = x + (Math.random() - 0.5) * 0.8;
+      d.y = y + 0.65;
+      d.z = z + (Math.random() - 0.5) * 0.8;
+      d.scale = 0.6 + Math.random() * 1.1;
     }
     this.emitSparkBurst(x, y, z, 16);
     // Dark impact smoke puff
@@ -206,12 +240,9 @@ export class EffectsManager {
       c.rx = (Math.random() - 0.5) * 10;
       c.ry = (Math.random() - 0.5) * 10;
       c.rz = (Math.random() - 0.5) * 10;
-      c.mesh.position.set(
-        origin.x + (Math.random() - 0.5) * 3.5,
-        origin.y + 1.8 + Math.random() * 1.5,
-        origin.z + (Math.random() - 0.5) * 3.5
-      );
-      c.mesh.visible = true;
+      c.x = origin.x + (Math.random() - 0.5) * 3.5;
+      c.y = origin.y + 1.8 + Math.random() * 1.5;
+      c.z = origin.z + (Math.random() - 0.5) * 3.5;
     }
   }
 
@@ -238,102 +269,168 @@ export class EffectsManager {
   }
 
   addSkid(x, y, z, yaw) {
-    const m = this.skids[this.sCursor];
-    this.sCursor = (this.sCursor + 1) % this.skids.length;
-    m.position.set(x, y + 0.075, z);
-    m.rotation.y = yaw;
-    m.visible = true;
+    _obj.position.set(x, y + 0.075, z);
+    _obj.rotation.set(0, yaw, 0);
+    _obj.scale.setScalar(1);
+    _obj.updateMatrix();
+    this.sMesh.setMatrixAt(this.sCursor, _obj.matrix);
+    this.sCursor = (this.sCursor + 1) % this.maxSkids;
+    this.sMesh.count = Math.min(this.maxSkids, Math.max(this.sMesh.count, this.sCursor || this.maxSkids));
+    this.sMesh.visible = true;
+    this.skidsDirty = true;
   }
 
   update(dt, camera) {
-    // Sprites
+    this.updateParticles(dt, camera);
+    this.updateDebris(dt);
+    this.updateConfetti(dt);
+    if (this.skidsDirty) {
+      this.skidsDirty = false;
+      commit(this.sMesh.instanceMatrix, this.sMesh.count);
+    }
+  }
+
+  updateParticles(dt, camera) {
+    // Camera axes, shared by every camera-facing sprite
+    _right.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    _up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    _fwd.set(0, 0, 1).applyQuaternion(camera.quaternion);
+    const mat = this.pMesh.instanceMatrix.array;
+    const col = this.pMesh.instanceColor.array;
+    const alpha = this.pAlpha.array;
+
+    let n = 0;
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
       p.age += dt;
       if (p.age >= p.life) {
         p.active = false;
-        p.mesh.visible = false;
         continue;
       }
       const k = p.age / p.life;
       p.vy -= p.gravity * dt;
-      p.mesh.position.x += p.vx * dt;
-      p.mesh.position.y += p.vy * dt;
-      p.mesh.position.z += p.vz * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
       if (p.gravity === 0) p.vy *= 0.96;
-      const sz = THREE.MathUtils.lerp(p.sizeStart, p.sizeEnd, k);
-      p.mesh.scale.setScalar(sz);
-      p.mat.opacity = p.opacity * (1 - k);
-      p.mesh.quaternion.copy(camera.quaternion);
-    }
 
-    // Tumbling crash debris
+      const sz = p.sizeStart + (p.sizeEnd - p.sizeStart) * k;
+      const o = n * 16;
+      mat[o] = _right.x * sz; mat[o + 1] = _right.y * sz; mat[o + 2] = _right.z * sz; mat[o + 3] = 0;
+      mat[o + 4] = _up.x * sz; mat[o + 5] = _up.y * sz; mat[o + 6] = _up.z * sz; mat[o + 7] = 0;
+      mat[o + 8] = _fwd.x * sz; mat[o + 9] = _fwd.y * sz; mat[o + 10] = _fwd.z * sz; mat[o + 11] = 0;
+      mat[o + 12] = p.x; mat[o + 13] = p.y; mat[o + 14] = p.z; mat[o + 15] = 1;
+      col[n * 3] = p.r;
+      col[n * 3 + 1] = p.g;
+      col[n * 3 + 2] = p.b;
+      alpha[n] = p.opacity * (1 - k);
+      n++;
+    }
+    this.pMesh.count = n;
+    this.pMesh.visible = n > 0;
+    if (n > 0) {
+      commit(this.pMesh.instanceMatrix, n);
+      commit(this.pMesh.instanceColor, n);
+      commit(this.pAlpha, n);
+    }
+  }
+
+  updateDebris(dt) {
+    let n = 0;
     for (let i = 0; i < this.debris.length; i++) {
       const d = this.debris[i];
       if (!d.active) continue;
       d.age += dt;
       if (d.age >= d.life) {
         d.active = false;
-        d.mesh.visible = false;
         continue;
       }
       d.vy -= 24 * dt;
-      d.mesh.position.x += d.vx * dt;
-      d.mesh.position.y += d.vy * dt;
-      d.mesh.position.z += d.vz * dt;
-      if (d.mesh.position.y < d.groundY) {
-        d.mesh.position.y = d.groundY;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.z += d.vz * dt;
+      if (d.y < d.groundY) {
+        d.y = d.groundY;
         d.vy *= -0.38;
         d.vx *= 0.65;
         d.vz *= 0.65;
         d.rx *= 0.5;
         d.rz *= 0.5;
       }
-      d.mesh.rotation.x += d.rx * dt;
-      d.mesh.rotation.y += d.ry * dt;
-      d.mesh.rotation.z += d.rz * dt;
+      d.ax += d.rx * dt;
+      d.ay += d.ry * dt;
+      d.az += d.rz * dt;
+      _obj.position.set(d.x, d.y, d.z);
+      _obj.rotation.set(d.ax, d.ay, d.az);
+      _obj.scale.set(d.scale, d.scale, d.scale * 1.2);
+      _obj.updateMatrix();
+      this.dMesh.setMatrixAt(n, _obj.matrix);
+      this.dMesh.setColorAt(n, _color.setHex(d.color));
+      n++;
     }
+    this.commitPool(this.dMesh, n);
+  }
 
-    // Floating victory confetti
+  updateConfetti(dt) {
+    let n = 0;
     for (let i = 0; i < this.confetti.length; i++) {
       const c = this.confetti[i];
       if (!c.active) continue;
       c.age += dt;
       if (c.age >= c.life) {
         c.active = false;
-        c.mesh.visible = false;
         continue;
       }
       c.vy -= 6.5 * dt;
       c.vx *= 0.985;
       c.vz *= 0.985;
       const sway = Math.sin(c.age * 4 + c.sway) * 2.2;
-      c.mesh.position.x += (c.vx + sway) * dt;
-      c.mesh.position.y += c.vy * dt;
-      c.mesh.position.z += c.vz * dt;
-      c.mesh.rotation.x += c.rx * dt;
-      c.mesh.rotation.y += c.ry * dt;
-      c.mesh.rotation.z += c.rz * dt;
+      c.x += (c.vx + sway) * dt;
+      c.y += c.vy * dt;
+      c.z += c.vz * dt;
+      c.ax += c.rx * dt;
+      c.ay += c.ry * dt;
+      c.az += c.rz * dt;
+      _obj.position.set(c.x, c.y, c.z);
+      _obj.rotation.set(c.ax, c.ay, c.az);
+      _obj.scale.setScalar(1);
+      _obj.updateMatrix();
+      this.cMesh.setMatrixAt(n, _obj.matrix);
+      this.cMesh.setColorAt(n, _color.setHex(c.color));
+      n++;
+    }
+    this.commitPool(this.cMesh, n);
+  }
+
+  commitPool(mesh, n) {
+    mesh.count = n;
+    mesh.visible = n > 0;
+    if (n > 0) {
+      commit(mesh.instanceMatrix, n);
+      commit(mesh.instanceColor, n);
     }
   }
 
   clear() {
-    for (const p of this.particles) { p.active = false; p.mesh.visible = false; }
-    for (const d of this.debris) { d.active = false; d.mesh.visible = false; }
-    for (const c of this.confetti) { c.active = false; c.mesh.visible = false; }
-    for (const s of this.skids) { s.visible = false; }
+    for (const p of this.particles) p.active = false;
+    for (const d of this.debris) d.active = false;
+    for (const c of this.confetti) c.active = false;
+    for (const mesh of [this.pMesh, this.dMesh, this.cMesh, this.sMesh]) {
+      mesh.count = 0;
+      mesh.visible = false;
+    }
+    this.sCursor = 0;
+    this.skidsDirty = false;
   }
 
   dispose() {
-    this.particles.forEach((p) => { this.scene.remove(p.mesh); p.mat.dispose(); });
-    if (this.particles[0]) this.particles[0].mesh.geometry.dispose();
-    this.debris.forEach((d) => { this.scene.remove(d.mesh); d.mat.dispose(); });
-    if (this.debris[0]) this.debris[0].mesh.geometry.dispose();
-    this.confetti.forEach((c) => { this.scene.remove(c.mesh); c.mesh.material.dispose(); });
-    if (this.confetti[0]) this.confetti[0].mesh.geometry.dispose();
-    this.skids.forEach((s) => this.scene.remove(s));
-    if (this.skids[0]) { this.skids[0].geometry.dispose(); this.skids[0].material.dispose(); }
+    for (const mesh of [this.pMesh, this.dMesh, this.cMesh, this.sMesh]) {
+      this.scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+      mesh.dispose();
+    }
     this.smokeTex.dispose();
   }
 }

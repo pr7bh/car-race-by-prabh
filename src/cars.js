@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getCarTemplate } from './assets.js';
+import { mergeMeshes } from './batching.js';
 import {
   createCarbonTexture,
   createContactShadowTexture,
@@ -127,6 +128,67 @@ function buildGlassCanopyGeometry() {
   return geo;
 }
 
+// Placeholder materials marking which merged part receives which per-car material
+const SLOTS = {};
+for (const name of ['paint', 'glass', 'tail', 'head', 'details']) {
+  SLOTS[name] = new THREE.MeshStandardMaterial({ name });
+}
+const prototypeCache = new Map();
+
+// Merge a GLB's dozens of meshes by material, once per model. Every car of that model then shares
+// the merged geometry. `slotFor(mesh)` names the per-car material slot (or null to keep its own).
+function getCarPrototype(carId, template, slotFor, wheelNames = []) {
+  if (prototypeCache.has(carId)) return prototypeCache.get(carId);
+  const car = template.clone(true);
+  car.updateMatrixWorld(true);
+
+  const collect = (root, skip = []) => {
+    const meshes = [];
+    const visit = (obj) => {
+      if (skip.includes(obj)) return;
+      if (obj.isMesh) {
+        const slot = slotFor(obj);
+        if (slot) {
+          obj.material = SLOTS[slot];
+        } else if (obj.material.transmission > 0) {
+          // Transmission makes three.js render the whole scene a second time: use plain blending
+          obj.material.transmission = 0;
+          obj.material.transparent = true;
+          obj.material.opacity = 0.3;
+          obj.material.depthWrite = false;
+        }
+        meshes.push(obj);
+      }
+      obj.children.forEach(visit);
+    };
+    visit(root);
+    return meshes;
+  };
+
+  const inverse = new THREE.Matrix4().copy(car.matrixWorld).invert();
+  const wheelNodes = wheelNames.map((name) => car.getObjectByName(name)).filter(Boolean);
+  const prototype = {
+    parts: mergeMeshes(collect(car, wheelNodes), car),
+    wheels: wheelNodes.map((node) => ({
+      name: node.name,
+      parentMatrix: new THREE.Matrix4().multiplyMatrices(inverse, node.parent.matrixWorld),
+      position: node.position.clone(),
+      quaternion: node.quaternion.clone(),
+      scale: node.scale.clone(),
+      parts: mergeMeshes(collect(node), node),
+    })),
+  };
+  prototypeCache.set(carId, prototype);
+  return prototype;
+}
+
+function addParts(target, parts, materials) {
+  for (const { material, geometry } of parts) {
+    const own = SLOTS[material.name] === material ? materials[material.name] : material;
+    target.add(new THREE.Mesh(geometry, own));
+  }
+}
+
 let cachedBodyGeo = null;
 let cachedCanopyGeo = null;
 
@@ -168,11 +230,6 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
     root.add(glow);
   }
 
-  // Clone the real Ferrari 458 Italia GLB & orient front nose to +Z
-  const car = template.clone(true);
-  car.rotation.y = Math.PI;
-  car.scale.setScalar(1.06);
-
   // Photorealistic clearcoat automotive materials
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color: colorHex,
@@ -202,42 +259,41 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
   const tailMat = new THREE.MeshBasicMaterial({ color: 0x991010 });
   const headMat = new THREE.MeshBasicMaterial({ color: 0xf8fcff });
 
-  car.traverse((child) => {
-    if (!child.isMesh) return;
-    child.castShadow = false;
-    child.receiveShadow = false;
-    const nm = (child.name || '').toLowerCase();
-    if (nm === 'body') {
-      child.material = bodyMat;
-    } else if (nm === 'glass') {
-      child.material = glassMat;
-    } else if (nm === 'lights_red') {
-      child.material = tailMat;
-    } else if (nm === 'lights') {
-      child.material = headMat;
-    } else if (nm === 'rim_fl' || nm === 'rim_fr' || nm === 'rim_rl' || nm === 'rim_rr' || nm === 'trim') {
-      child.material = detailsMat;
-    }
-  });
+  const prototype = getCarPrototype('viper', template, (mesh) => {
+    const nm = (mesh.name || '').toLowerCase();
+    if (nm === 'body') return 'paint';
+    if (nm === 'glass') return 'glass';
+    if (nm === 'lights_red') return 'tail';
+    if (nm === 'lights') return 'head';
+    if (nm.startsWith('rim_') || nm === 'trim') return 'details';
+    return null;
+  }, ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr']);
+  const materials = { paint: bodyMat, glass: glassMat, tail: tailMat, head: headMat, details: detailsMat };
 
+  // Real Ferrari 458 Italia GLB, oriented front nose to +Z
+  const car = new THREE.Group();
+  car.rotation.y = Math.PI;
+  car.scale.setScalar(1.06);
+  addParts(car, prototype.parts, materials);
   body.add(car);
 
-  // Wrap front wheel nodes inside steering pivot groups so steering doesn't fight wheel spin!
+  // Front wheels sit inside steering pivots so steering doesn't fight wheel spin!
   const wheels = [];
   const frontPivots = [];
-  ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'].forEach((name) => {
-    const w = car.getObjectByName(name);
-    if (!w) return;
-    wheels.push(w);
-    if (name === 'wheel_fl' || name === 'wheel_fr') {
-      const parent = w.parent;
-      const pivot = new THREE.Group();
-      pivot.position.copy(w.position);
-      w.position.set(0, 0, 0);
-      parent.add(pivot);
-      pivot.add(w);
-      frontPivots.push(pivot);
-    }
+  prototype.wheels.forEach((proto) => {
+    const mount = new THREE.Group();
+    proto.parentMatrix.decompose(mount.position, mount.quaternion, mount.scale);
+    const pivot = new THREE.Group();
+    pivot.position.copy(proto.position);
+    const wheel = new THREE.Group();
+    wheel.quaternion.copy(proto.quaternion);
+    wheel.scale.copy(proto.scale);
+    addParts(wheel, proto.parts, materials);
+    pivot.add(wheel);
+    mount.add(pivot);
+    car.add(mount);
+    wheels.push(wheel);
+    if (proto.name === 'wheel_fl' || proto.name === 'wheel_fr') frontPivots.push(pivot);
   });
 
   // Soft feathered dual-projector LED headlight ground projection (zero hard box!)
@@ -350,42 +406,34 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
   // - ferrari.glb: rear lights at +Z -> needs rotation.y = Math.PI
   // - porsche911.glb: front bumper at +2.04 -> already +Z (rotation.y = 0)
   // - valkyrie.glb (CarConcept): headlights at +2.18 -> already +Z (rotation.y = 0)
-  const car = template.clone(true);
-  const inner = new THREE.Group();
-  inner.add(car);
-  inner.rotation.y = 0;
-  inner.updateMatrixWorld(true);
-
-  // Measure actual transformed vertex bounds first (ignoring huge rotated AABBs)
-  inner.updateMatrixWorld(true);
-  let minY = Infinity;
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-  const tmpV = new THREE.Vector3();
-  inner.traverse((child) => {
-    if (!child.isMesh || !child.geometry?.attributes?.position) return;
-    const pos = child.geometry.attributes.position;
-    const stride = Math.max(1, Math.floor(pos.count / 240));
-    for (let i = 0; i < pos.count; i += stride) {
-      tmpV.fromBufferAttribute(pos, i).applyMatrix4(child.matrixWorld);
-      if (tmpV.y < minY) minY = tmpV.y;
-      if (tmpV.x < minX) minX = tmpV.x;
-      if (tmpV.x > maxX) maxX = tmpV.x;
-      if (tmpV.z < minZ) minZ = tmpV.z;
-      if (tmpV.z > maxZ) maxZ = tmpV.z;
+  const prototype = getCarPrototype(carId, template, (mesh) => {
+    const nm = (mesh.name || '').toLowerCase();
+    const matName = (mesh.material?.name || '').toLowerCase();
+    if (carId === 'apex911') {
+      if (matName === 'paint' || matName === 'coat') return 'paint';
+      if (matName === 'window' || matName === 'glass') return 'glass';
+    } else if (carId === 'valkyrie') {
+      if (matName.startsWith('paint 1')) return 'paint';
+      if (nm.includes('windshield')) return 'glass';
+      if (nm.includes('taillight')) return 'tail';
     }
+    return null;
   });
-  if (!Number.isFinite(minY)) {
-    const nb = new THREE.Box3().setFromObject(inner);
-    minY = nb.min.y;
-    minX = nb.min.x; maxX = nb.max.x;
-    minZ = nb.min.z; maxZ = nb.max.z;
+
+  // Normalize to a real 4.68 m length, centered, with the tires on the ground
+  if (!prototype.fit) {
+    const box = new THREE.Box3();
+    prototype.parts.forEach(({ geometry }) => box.union(geometry.boundingBox));
+    const scale = 4.68 / Math.max(box.max.x - box.min.x, box.max.z - box.min.z, 0.01);
+    prototype.fit = {
+      scale,
+      position: new THREE.Vector3(
+        -(box.min.x + box.max.x) * 0.5 * scale,
+        -box.min.y * scale,
+        -(box.min.z + box.max.z) * 0.5 * scale
+      ),
+    };
   }
-  const realLen = Math.max(maxX - minX, maxZ - minZ, 0.01);
-  const sc = 4.68 / realLen;
-  inner.scale.setScalar(sc);
-  inner.position.x -= ((minX + maxX) * 0.5) * sc;
-  inner.position.z -= ((minZ + maxZ) * 0.5) * sc;
-  inner.position.y -= minY * sc;
 
   const paintMat = new THREE.MeshPhysicalMaterial({
     color: colorHex,
@@ -406,30 +454,10 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
   });
   const tailMat = new THREE.MeshBasicMaterial({ color: 0x991010 });
 
-  car.traverse((child) => {
-    if (!child.isMesh) return;
-    child.castShadow = false;
-    child.receiveShadow = false;
-    const nm = (child.name || '').toLowerCase();
-    const matName = (child.material?.name || '').toLowerCase();
-
-    if (carId === 'apex911') {
-      if (matName === 'paint' || matName === 'coat') {
-        child.material = paintMat;
-      } else if (matName === 'window' || matName === 'glass') {
-        child.material = glassMat;
-      }
-    } else if (carId === 'valkyrie') {
-      if (matName.startsWith('paint 1')) {
-        child.material = paintMat;
-      } else if (nm.includes('windshield')) {
-        child.material = glassMat;
-      } else if (nm.includes('taillight')) {
-        child.material = tailMat;
-      }
-    }
-  });
-
+  const inner = new THREE.Group();
+  inner.scale.setScalar(prototype.fit.scale);
+  inner.position.copy(prototype.fit.position);
+  addParts(inner, prototype.parts, { paint: paintMat, glass: glassMat, tail: tailMat });
   body.add(inner);
 
   // Subtle rear brake bar overlay for Porsche so braking flares clearly!

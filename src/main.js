@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { getCarTemplate, loadHDRI, preloadAllGameAssets } from './assets.js';
+import { getCarTemplate, getHDRIUrl, getLoadedHDRI, loadHDRI, preloadAllGameAssets, releaseHDRI } from './assets.js';
 import { SoundEngine } from './audio.js';
 import { AI_COLORS, CAR_SPECS, createCarMesh } from './cars.js';
 import { formatTime, HudController, ordinal } from './hud.js';
 import { EffectsManager } from './particles.js';
+import { AdaptiveResolution } from './perf.js';
 import {
   computeAIControls,
   createRacerState,
@@ -39,15 +40,18 @@ class RacingGame {
     this.canvas = document.getElementById('game-canvas');
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
     const isMobile = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 1.75));
+    this.resolution = new AdaptiveResolution(this.renderer, Math.min(window.devicePixelRatio || 1, isMobile ? 1.25 : 1.75));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false; // refreshed on demand, see updateShadows()
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmrem.compileEquirectangularShader();
-    this.envTarget = null;
+    this.envTarget = null; // procedural placeholder reflections, until the HDRI has loaded
+    this.envCache = new Map(); // finished HDRI reflection maps, reused by every later race
+    this.carPool = new Map(); // car meshes, reused by every later race
 
     this.scene = new THREE.Scene();
     // near=0.65 / far=1150 gives ~3x better depth precision (eliminates road/shadow Z-fighting flicker!)
@@ -153,10 +157,7 @@ class RacingGame {
       // Pre-compile WebGL shaders before revealing the scene so first drive never stutters!
       setProgress(97, 'WARMING UP GPU SHADERS...', 'Preparing smooth 60 FPS pipeline');
       await new Promise((r) => setTimeout(r, 30));
-      try {
-        this.renderer.compile(this.scene, this.camera);
-        this.renderScene();
-      } catch {}
+      await this.warmUp();
 
       setProgress(100, 'READY TO RACE!', 'All assets loaded');
     } catch (err) {
@@ -182,12 +183,7 @@ class RacingGame {
     this.racers.forEach((r) => {
       if (r.mesh.isFerrari && r.mesh.modelId === r.spec.id) return;
       if (!getCarTemplate(r.spec.id)) return;
-      const newMesh = createCarMesh(r.color, r.stripe, {
-        carId: r.spec.id,
-        addHeadlightBeam: addBeam,
-        underglow,
-        isPlayer: r.isPlayer,
-      });
+      const newMesh = this.acquireCarMesh(r, { addHeadlightBeam: addBeam, underglow });
       newMesh.root.position.copy(r.pos);
       newMesh.root.rotation.y = r.yaw;
       this.scene.remove(r.mesh.root);
@@ -234,17 +230,102 @@ class RacingGame {
     this.finishOverlay.classList.remove('hidden');
   }
 
-  applyTrackHDRI(def) {
-    const reqId = def.id;
-    loadHDRI(reqId).then((hdrTex) => {
-      if (!hdrTex || !this.track || this.track.def.id !== reqId) return;
-      if (this.envTarget) {
-        this.envTarget.dispose();
-        this.envTarget = null;
+  // Reflections: use the finished HDRI map if there is one, otherwise a procedural sky until it loads
+  applyEnvironment(def) {
+    const url = getHDRIUrl(def.id);
+    const bake = (hdrTex) => {
+      if (!this.envCache.has(url)) {
+        this.envCache.set(url, this.pmrem.fromEquirectangular(hdrTex));
+        releaseHDRI(def.id);
       }
-      this.envTarget = this.pmrem.fromEquirectangular(hdrTex);
+    };
+    const loaded = getLoadedHDRI(def.id);
+    if (loaded) bake(loaded);
+
+    const previous = this.envTarget;
+    this.envTarget = null;
+    if (this.envCache.has(url)) {
+      this.scene.environment = this.envCache.get(url).texture;
+    } else {
+      const envRaw = createEnvTexture(def.skyTop, def.skyHorizon, def.skyBottom);
+      this.envTarget = this.pmrem.fromEquirectangular(envRaw);
       this.scene.environment = this.envTarget.texture;
+      envRaw.dispose();
+      loadHDRI(def.id).then((hdrTex) => {
+        if (!hdrTex && !this.envCache.has(url)) return;
+        bake(hdrTex);
+        if (!this.track || getHDRIUrl(this.track.def.id) !== url) return;
+        this.scene.environment = this.envCache.get(url).texture;
+        if (this.envTarget) {
+          this.envTarget.dispose();
+          this.envTarget = null;
+        }
+      });
+    }
+    if (previous) previous.dispose();
+  }
+
+  // One mesh per grid slot, model and lighting setup, kept for the whole session. Creating new ones
+  // for every race would leak GPU memory and recompile their shaders.
+  acquireCarMesh({ id, spec, color, stripe, isPlayer }, { addHeadlightBeam, underglow }) {
+    const key = `${id}|${spec.id}|${underglow}`;
+    let mesh = this.carPool.get(key);
+    if (!mesh || (!mesh.isFerrari && getCarTemplate(spec.id))) {
+      mesh = createCarMesh(color, stripe, { carId: spec.id, addHeadlightBeam, underglow, isPlayer });
+      this.carPool.set(key, mesh);
+    }
+    mesh.root.visible = true;
+    mesh.body.rotation.set(0, 0, 0);
+    mesh.flameL.visible = false;
+    mesh.flameR.visible = false;
+    return mesh;
+  }
+
+  // Draw every object once, including hidden and off-screen ones, so that no shader compile or
+  // texture upload is left to interrupt the driving
+  async warmUp() {
+    if (!this.needsWarmUp) return;
+    this.needsWarmUp = false;
+    this.warmingUp = true; // the loop pauses, so nothing forces the shaders to compile synchronously
+    this.showLoadingChip();
+    try {
+      await this.renderer.compileAsync(this.scene, this.camera);
+      this.drawEverythingOnce();
+    } catch (err) {
+      console.warn('Shader warm-up skipped:', err);
+    }
+    this.warmingUp = false;
+    this.lastFrame = performance.now();
+    this.hideLoadingChip();
+  }
+
+  showLoadingChip() {
+    document.getElementById('track-loading-text').textContent = `LOADING ${TRACK_DEFS[this.selectedTrackIdx].name.toUpperCase()}...`;
+    document.getElementById('track-loading-chip').classList.remove('hidden');
+  }
+
+  hideLoadingChip() {
+    document.getElementById('track-loading-chip').classList.add('hidden');
+  }
+
+  drawEverythingOnce() {
+    const culled = [];
+    const hidden = [];
+    this.scene.traverse((obj) => {
+      if (!obj.visible) {
+        hidden.push(obj);
+        obj.visible = true;
+      }
+      if (obj.frustumCulled && obj.geometry) {
+        culled.push(obj);
+        obj.frustumCulled = false;
+      }
     });
+    this.renderer.shadowMap.needsUpdate = true;
+    this.renderScene();
+    hidden.forEach((obj) => { obj.visible = false; });
+    culled.forEach((obj) => { obj.frustumCulled = true; });
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   renderScene() {
@@ -277,17 +358,13 @@ class RacingGame {
         this.selectedTrackIdx = Number(btn.dataset.idx);
         trackSel.querySelectorAll('.sel-card').forEach((b, i) => b.classList.toggle('active', i === this.selectedTrackIdx));
         this.updateMenuBestTime();
-        const chip = document.getElementById('track-loading-chip');
-        const chipText = document.getElementById('track-loading-text');
-        if (chip && chipText) {
-          chipText.textContent = `LOADING ${TRACK_DEFS[this.selectedTrackIdx].name.toUpperCase()}...`;
-          chip.classList.remove('hidden');
-        }
-        requestAnimationFrame(() => {
-          this.loadTrackAndCars(true);
-          try { this.renderer.compile(this.scene, this.camera); } catch {}
-          setTimeout(() => chip && chip.classList.add('hidden'), 260);
-        });
+        this.showLoadingChip();
+        // Two frames, so the loading chip is painted before the track build blocks the page
+        requestAnimationFrame(() => requestAnimationFrame(async () => {
+          if (this.state !== 'menu' || this.warmingUp) return;
+          await this.prepareScene(true);
+          this.hideLoadingChip();
+        }));
       });
     });
 
@@ -313,7 +390,7 @@ class RacingGame {
         this.audio.unlock();
         this.selectedCarIdx = Number(btn.dataset.idx);
         carSel.querySelectorAll('.sel-card').forEach((b, i) => b.classList.toggle('active', i === this.selectedCarIdx));
-        if (this.state === 'menu') this.loadTrackAndCars(true);
+        if (this.state === 'menu' && !this.warmingUp && !this.startingRace) this.loadTrackAndCars(true);
       });
     });
 
@@ -350,6 +427,7 @@ class RacingGame {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
+      if (this.track && !this.warmingUp) this.renderScene(); // resizing clears the canvas
     });
 
     // Unlock Web Audio immediately on first user gesture (essential for iOS Safari / mobile)
@@ -488,6 +566,7 @@ class RacingGame {
   clearTraffic() {
     this.traffic.forEach((v) => {
       this.scene.remove(v.mesh.root);
+      v.mesh.dispose();
     });
     this.traffic = [];
   }
@@ -499,41 +578,34 @@ class RacingGame {
     this.traffic.forEach((v) => this.scene.add(v.mesh.root));
   }
 
-  clearSceneObjects() {
-    this.clearTraffic();
-    if (this.track) {
-      this.scene.remove(this.track.group);
-      this.track.dispose();
-      this.track = null;
-    }
-    this.racers.forEach((r) => {
-      this.scene.remove(r.mesh.root);
-    });
-    this.racers = [];
-    this.player = null;
-    this.effects.clear();
+  clearTrack() {
+    if (!this.track) return;
+    this.scene.remove(this.track.group);
+    this.track.dispose();
+    this.track = null;
   }
 
   loadTrackAndCars(isMenuDemo = false) {
-    this.clearSceneObjects();
+    this.clearTraffic();
+    this.racers.forEach((r) => this.scene.remove(r.mesh.root));
+    this.racers = [];
+    this.player = null;
+    this.effects.clear();
 
+    // Restarting on the same circuit reuses it instead of rebuilding everything
     const def = TRACK_DEFS[this.selectedTrackIdx];
-    this.track = buildTrack(def);
-    this.scene.add(this.track.group);
-    this.scene.fog = new THREE.FogExp2(def.fogColor, def.fogDensity);
-    this.scene.background = new THREE.Color(def.skyHorizon);
-    this.renderer.toneMappingExposure = def.theme === 'night' ? 1.18 : def.theme === 'alpine' ? 1.02 : 1.04;
-
-    // Immediate procedural env map while the real Poly Haven 360° HDRI streams in
-    if (this.envTarget) {
-      this.envTarget.dispose();
-      this.envTarget = null;
+    if (!this.track || this.track.def !== def) {
+      this.clearTrack();
+      this.track = buildTrack(def);
+      this.scene.add(this.track.group);
+      this.scene.fog = new THREE.FogExp2(def.fogColor, def.fogDensity);
+      this.scene.background = new THREE.Color(def.skyHorizon);
+      this.renderer.toneMappingExposure = def.theme === 'night' ? 1.18 : def.theme === 'alpine' ? 1.02 : 1.04;
+      this.applyEnvironment(def);
+      this.resolution.reset();
+      this.needsWarmUp = true;
     }
-    const envRaw = createEnvTexture(def.skyTop, def.skyHorizon, def.skyBottom);
-    this.envTarget = this.pmrem.fromEquirectangular(envRaw);
-    this.scene.environment = this.envTarget.texture;
-    envRaw.dispose();
-    this.applyTrackHDRI(def);
+    this.shadowAnchor = null;
 
     const addBeam = def.theme === 'night';
     const underglow = def.theme === 'night';
@@ -549,12 +621,7 @@ class RacingGame {
 
     this.racers = lineup.map((item) => {
       const slot = this.track.getStartSlot(item.slotIdx);
-      const mesh = createCarMesh(item.color, item.stripe, {
-        carId: item.spec.id,
-        addHeadlightBeam: addBeam,
-        underglow,
-        isPlayer: item.isPlayer,
-      });
+      const mesh = this.acquireCarMesh(item, { addHeadlightBeam: addBeam, underglow });
       mesh.root.position.copy(slot.position);
       mesh.root.rotation.y = slot.yaw;
       this.scene.add(mesh.root);
@@ -584,6 +651,17 @@ class RacingGame {
     this.snapCameraBehindPlayer();
   }
 
+  // Build the selected track and wait until it can be drawn without a hitch. If another track was
+  // picked in the meantime, that one is prepared as well.
+  async prepareScene(isMenuDemo) {
+    let trackIdx;
+    do {
+      trackIdx = this.selectedTrackIdx;
+      this.loadTrackAndCars(isMenuDemo);
+      await this.warmUp();
+    } while (trackIdx !== this.selectedTrackIdx);
+  }
+
   snapCameraBehindPlayer() {
     if (!this.player) return;
     const fx = Math.sin(this.player.yaw);
@@ -594,9 +672,13 @@ class RacingGame {
     this.camera.lookAt(this.camLook);
   }
 
-  startRace() {
+  async startRace() {
     this.audio.unlock();
-    this.loadTrackAndCars(false);
+    if (this.startingRace) return;
+    this.startingRace = true;
+    while (this.warmingUp) await new Promise((r) => setTimeout(r, 30)); // track still being prepared
+    await this.prepareScene(false);
+    this.startingRace = false;
 
     this.raceTime = 0;
     this.replayFrames = [];
@@ -877,21 +959,49 @@ class RacingGame {
     }
   }
 
+  // The scenery casting shadows is static, so the shadow map is only redrawn when it moves along
+  // with the player, in coarse 4.0-unit steps (which also stops shadow flicker completely!)
+  updateShadows() {
+    const snap = 4.0;
+    const pos = this.player.pos;
+    const sx = Math.round(pos.x / snap) * snap;
+    const sy = Math.round(pos.y / snap) * snap;
+    const sz = Math.round(pos.z / snap) * snap;
+    const last = this.shadowAnchor;
+    if (!last || last.x !== sx || last.y !== sy || last.z !== sz) {
+      this.shadowAnchor = { x: sx, y: sy, z: sz };
+      const { sun, def } = this.track;
+      this._tmpOff.copy(def.sunPos).normalize().multiplyScalar(140);
+      sun.target.position.set(sx, sy, sz);
+      sun.position.set(sx + this._tmpOff.x, sy + this._tmpOff.y, sz + this._tmpOff.z);
+      sun.target.updateMatrixWorld();
+      this.renderer.shadowMap.needsUpdate = true;
+      return;
+    }
+    // Moving casters: the marshal's waving flag when nearby, and the fallback cars (no GLB)
+    this.shadowTick = (this.shadowTick || 0) + 1;
+    const nearMarshal = this.track.marshal.root.position.distanceToSquared(pos) < 90 * 90;
+    if ((nearMarshal && this.shadowTick % 4 === 0) || this.racers.some((r) => !r.mesh.isFerrari)) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  // Wheel spokes are too small to see on distant traffic
+  updateTrafficDetail() {
+    for (const v of this.traffic) {
+      const near = v.pos.distanceToSquared(this.camera.position) < 75 * 75;
+      for (const w of v.mesh.wheels) w.visible = near;
+    }
+  }
+
   updateTrackAtmosphere(now, dt = 1 / 60) {
     // Update animated Race Starter Flag Marshal (raises flag on countdown, slashes GO, waves on finish/win!)
     if (this.track && this.track.marshal) {
       this.track.marshal.update(dt, this.state, this.countdownTimer, this.celebrating);
     }
-    // Snap sun shadow camera to coarse 4.0-unit world increments (stops shadow flicker completely!)
-    if (this.track && this.player && this.track.sun) {
-      const snap = 4.0;
-      const sx = Math.round(this.player.pos.x / snap) * snap;
-      const sy = Math.round(this.player.pos.y / snap) * snap;
-      const sz = Math.round(this.player.pos.z / snap) * snap;
-      this._tmpOff.copy(this.track.def.sunPos).normalize().multiplyScalar(140);
-      this.track.sun.target.position.set(sx, sy, sz);
-      this.track.sun.position.set(sx + this._tmpOff.x, sy + this._tmpOff.y, sz + this._tmpOff.z);
-      this.track.sun.target.updateMatrixWorld();
+    if (this.track && this.player) {
+      this.updateShadows();
+      this.track.updateLamps(this.player.pos);
     }
     // Gentle fluttering animation on trackside race flags
     if (this.track && this.track.flags) {
@@ -932,12 +1042,26 @@ class RacingGame {
 
   loop(now) {
     requestAnimationFrame(this.loop);
-    const rawDt = Math.min(0.05, Math.max(0.001, (now - this.lastFrame) / 1000));
+    const gapMs = now - this.lastFrame;
+    const rawDt = Math.min(0.05, Math.max(0.001, gapMs / 1000));
     this.lastFrame = now;
+
+    if (this.warmingUp) return;
+
+    // Nothing moves while paused: an occasional redraw is plenty
+    if (this.state === 'paused') {
+      if (now - (this.lastPausedDraw || 0) > 250) {
+        this.lastPausedDraw = now;
+        this.renderScene();
+      }
+      return;
+    }
+    this.resolution.sample(gapMs);
     // Gently smooth delta-time spikes so occasional GC frames never yank the car or camera
     this.smoothDt = this.smoothDt * 0.78 + rawDt * 0.22;
     const dt = this.smoothDt;
     this.updateTrackAtmosphere(now, dt);
+    this.updateTrafficDetail();
 
     if (this.state === 'menu') {
       // Rolling AI demo race behind the menu!
@@ -952,11 +1076,6 @@ class RacingGame {
       }
       this.effects.update(dt, this.camera);
       this.updateCamera(dt);
-      this.renderScene();
-      return;
-    }
-
-    if (this.state === 'paused') {
       this.renderScene();
       return;
     }

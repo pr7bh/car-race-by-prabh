@@ -1,8 +1,7 @@
 import * as THREE from 'three';
+import { mergeMeshes } from './batching.js';
 import { createContactShadowTexture, createHeadlightConeTexture } from './textures.js';
 
-let sharedShadowTex = null;
-let sharedHeadlightTex = null;
 const profileCache = {};
 
 // Distinct realistic civilian vehicle archetypes with real mass, dimensions & colors
@@ -167,50 +166,13 @@ function getVehicleGeos(type) {
   return out;
 }
 
-function makeAlloyWheel(x, y, z, r, w, side, tireMat, rimMat, rotorMat) {
-  const pivot = new THREE.Group();
-  pivot.position.set(x, y, z);
-  const tireGeo = new THREE.CylinderGeometry(r, r, w, 18);
-  tireGeo.rotateZ(Math.PI / 2);
-  const rotorGeo = new THREE.CylinderGeometry(r * 0.56, r * 0.56, 0.06, 12);
-  rotorGeo.rotateZ(Math.PI / 2);
-  const rimRingGeo = new THREE.TorusGeometry(r * 0.62, r * 0.08, 6, 16);
-  rimRingGeo.rotateY(Math.PI / 2);
-  const spokeGeo = new THREE.BoxGeometry(0.05, r * 1.18, r * 0.14);
-
-  const rotor = new THREE.Mesh(rotorGeo, rotorMat);
-  rotor.position.x = side * 0.04;
-  const ring = new THREE.Mesh(rimRingGeo, rimMat);
-  ring.position.x = side * (w * 0.44);
-  pivot.add(new THREE.Mesh(tireGeo, tireMat), rotor, ring);
-  for (let k = 0; k < 4; k++) {
-    const sp = new THREE.Mesh(spokeGeo, rimMat);
-    sp.position.x = side * (w * 0.42);
-    sp.rotation.x = (k / 4) * Math.PI;
-    pivot.add(sp);
-  }
-  return pivot;
-}
-
-export function createTrafficMesh(type, colorHex, { nightMode = false } = {}) {
-  if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
-  if (!sharedHeadlightTex && nightMode) sharedHeadlightTex = createHeadlightConeTexture();
-
-  const geos = getVehicleGeos(type);
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-
-  const paintMat = new THREE.MeshPhysicalMaterial({
-    color: colorHex,
-    metalness: type.id === 'bus' || type.id === 'van' ? 0.35 : 0.72,
-    roughness: type.id === 'bus' || type.id === 'van' ? 0.28 : 0.16,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
-    envMapIntensity: 1.38,
-  });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0x151820, roughness: 0.6, metalness: 0.3 });
-  const glassMat = new THREE.MeshPhysicalMaterial({
+// Materials that look the same on every vehicle are shared by all of them
+const MATS = {
+  paint: new THREE.MeshStandardMaterial(), // placeholder, swapped for the vehicle's own paint
+  tail: new THREE.MeshBasicMaterial({ color: 0xa81212 }), // placeholder, swapped per vehicle
+  hazard: new THREE.MeshBasicMaterial({ color: 0x3b2400 }), // placeholder, swapped per vehicle
+  trim: new THREE.MeshStandardMaterial({ color: 0x151820, roughness: 0.6, metalness: 0.3 }),
+  glass: new THREE.MeshPhysicalMaterial({
     color: 0x091322,
     metalness: 0.9,
     roughness: 0.05,
@@ -218,112 +180,178 @@ export function createTrafficMesh(type, colorHex, { nightMode = false } = {}) {
     transparent: true,
     opacity: 0.88,
     envMapIntensity: 1.6,
-  });
-  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd8dfe8, metalness: 0.94, roughness: 0.16 });
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x12141a, roughness: 0.88 });
-  const rotorMat = new THREE.MeshStandardMaterial({ color: 0x707988, metalness: 0.88, roughness: 0.35 });
-  const headMat = new THREE.MeshBasicMaterial({ color: 0xf7fcff });
-  const tailMat = new THREE.MeshBasicMaterial({ color: 0xa81212 });
-  const hazardMat = new THREE.MeshBasicMaterial({ color: 0x3b2400 });
+  }),
+  chrome: new THREE.MeshStandardMaterial({ color: 0xd8dfe8, metalness: 0.94, roughness: 0.16 }),
+  tire: new THREE.MeshStandardMaterial({ color: 0x12141a, roughness: 0.88 }),
+  rotor: new THREE.MeshStandardMaterial({ color: 0x707988, metalness: 0.88, roughness: 0.35 }),
+  lamp: new THREE.MeshBasicMaterial({ color: 0xf7fcff }),
+  busSign: new THREE.MeshBasicMaterial({ color: 0xffb800 }),
+  busRoof: new THREE.MeshStandardMaterial({ color: 0xe6ebf2, roughness: 0.45 }),
+};
+const paintCache = new Map();
+const vehicleCache = new Map();
+let shadowMat = null;
+let beamMat = null;
 
+function getPaint(type, colorHex) {
+  const boxy = type.id === 'bus' || type.id === 'van';
+  const key = `${boxy}|${colorHex}`;
+  if (!paintCache.has(key)) {
+    paintCache.set(key, new THREE.MeshPhysicalMaterial({
+      color: colorHex,
+      metalness: boxy ? 0.35 : 0.72,
+      roughness: boxy ? 0.28 : 0.16,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.38,
+    }));
+  }
+  return paintCache.get(key);
+}
+
+// Build each vehicle type once, merged by material. A wheel's tire, rotor and rim ring look the
+// same at any rotation, so they join the static body and only the spokes spin.
+function getVehiclePrototype(type) {
+  if (vehicleCache.has(type.id)) return vehicleCache.get(type.id);
+  const geos = getVehicleGeos(type);
   const W = type.width;
   const L = type.length;
+  const model = new THREE.Group();
+  const add = (geometry, material, x = 0, y = 0, z = 0) => {
+    const m = new THREE.Mesh(geometry, material);
+    m.position.set(x, y, z);
+    model.add(m);
+    return m;
+  };
+
+  // Sculpted beveled body + curved glass greenhouse (contact shadow handles grounding cleanly!)
+  add(geos.bodyGeo, MATS.paint);
+  add(geos.glassGeo, MATS.glass);
+
+  // Subtle roof rails / trim / cargo bed
+  if (type.id === 'suv') {
+    const railGeo = new THREE.BoxGeometry(0.06, 0.08, L * 0.48);
+    add(railGeo, MATS.chrome, -W * 0.32, 1.84, -0.3);
+    add(railGeo, MATS.chrome, W * 0.32, 1.84, -0.3);
+  } else if (type.id === 'pickup') {
+    add(new THREE.BoxGeometry(W * 0.80, 0.14, L * 0.39), MATS.trim, 0, 1.12, -L * 0.28);
+  } else if (type.id === 'bus') {
+    add(new THREE.BoxGeometry(W * 0.56, 0.24, 0.08), MATS.busSign, 0, 2.58, L * 0.50);
+    add(new THREE.BoxGeometry(W * 0.56, 0.22, 2.4), MATS.busRoof, 0, 2.94, 0.4);
+  }
+
+  // Front grille + license plates + side mirrors + chrome exhaust
+  add(new THREE.BoxGeometry(W * 0.52, type.id === 'bus' ? 0.26 : 0.2, 0.08), MATS.trim, 0, geos.lightY - 0.12, L * 0.505);
+  const plateGeo = new THREE.BoxGeometry(0.48, 0.14, 0.05);
+  add(plateGeo, MATS.lamp, 0, 0.44, L * 0.51);
+  add(plateGeo, MATS.lamp, 0, 0.52, -L * 0.51);
+  if (type.id !== 'bus') {
+    const mirGeo = new THREE.BoxGeometry(0.24, 0.1, 0.14);
+    add(mirGeo, MATS.paint, -W * 0.52, geos.lightY + 0.34, L * 0.15);
+    add(mirGeo, MATS.paint, W * 0.52, geos.lightY + 0.34, L * 0.15);
+    add(new THREE.CylinderGeometry(0.055, 0.065, 0.22, 8).rotateX(Math.PI / 2), MATS.chrome, W * 0.28, 0.34, -L * 0.505);
+  }
+
+  // Headlights (+Z front) & Tail/Brake lights (-Z rear) & Amber Hazard Blinkers
+  const hGeo = new THREE.BoxGeometry(0.40, 0.12, 0.08);
+  const tGeo = new THREE.BoxGeometry(0.42, 0.13, 0.08);
+  const hazGeo = new THREE.BoxGeometry(0.14, 0.11, 0.09);
+  for (const s of [-1, 1]) {
+    add(hGeo, MATS.lamp, s * W * 0.34, geos.lightY, L * 0.502);
+    add(tGeo, MATS.tail, s * W * 0.34, geos.lightY, -L * 0.502);
+    add(hazGeo, MATS.hazard, s * W * 0.43, geos.lightY - 0.1, -L * 0.504);
+    add(hazGeo, MATS.hazard, s * W * 0.43, geos.lightY - 0.1, L * 0.504);
+  }
+
+  // Detailed multi-spoke alloy wheels + rotors
+  const r = geos.wheelR;
+  const w = geos.wheelW;
+  const tireGeo = new THREE.CylinderGeometry(r, r, w, 18).rotateZ(Math.PI / 2);
+  const rotorGeo = new THREE.CylinderGeometry(r * 0.56, r * 0.56, 0.06, 12).rotateZ(Math.PI / 2);
+  const rimRingGeo = new THREE.TorusGeometry(r * 0.62, r * 0.08, 6, 16).rotateY(Math.PI / 2);
+  for (const [x, y, z, side] of geos.wheelPos) {
+    add(tireGeo, MATS.tire, x, y, z);
+    add(rotorGeo, MATS.rotor, x + side * 0.04, y, z);
+    add(rimRingGeo, MATS.chrome, x + side * (w * 0.44), y, z);
+  }
+  const spokes = new THREE.Group();
+  const spokeGeo = new THREE.BoxGeometry(0.05, r * 1.18, r * 0.14);
+  for (let k = 0; k < 4; k++) {
+    const sp = new THREE.Mesh(spokeGeo, MATS.chrome);
+    sp.rotation.x = (k / 4) * Math.PI;
+    spokes.add(sp);
+  }
+
+  const prototype = {
+    parts: mergeMeshes(model.children, model),
+    spokeGeo: mergeMeshes(spokes.children, spokes)[0].geometry,
+    spokePos: geos.wheelPos.map(([x, y, z, side]) => [x + side * (w * 0.42), y, z]),
+    shadowGeo: new THREE.PlaneGeometry(W * 1.38, L * 1.22),
+    beamGeo: new THREE.PlaneGeometry(W * 2.8, 14).rotateX(-Math.PI / 2).rotateY(Math.PI),
+  };
+  vehicleCache.set(type.id, prototype);
+  return prototype;
+}
+
+export function createTrafficMesh(type, colorHex, { nightMode = false } = {}) {
+  if (!shadowMat) {
+    shadowMat = new THREE.MeshBasicMaterial({ map: createContactShadowTexture(), transparent: true, opacity: 0.72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
+  }
+  if (!beamMat && nightMode) {
+    beamMat = new THREE.MeshBasicMaterial({
+      map: createHeadlightConeTexture(),
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+  }
+
+  const proto = getVehiclePrototype(type);
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
 
   // Soft oval contact shadow raised cleanly above asphalt to eliminate Z-fighting flicker
-  const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(W * 1.38, L * 1.22),
-    new THREE.MeshBasicMaterial({ map: sharedShadowTex, transparent: true, opacity: 0.72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 })
-  );
+  const shadow = new THREE.Mesh(proto.shadowGeo, shadowMat);
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.095;
   shadow.renderOrder = 1;
   root.add(shadow);
 
-  // Sculpted beveled body + curved glass greenhouse (contact shadow handles grounding cleanly!)
-  const hull = new THREE.Mesh(geos.bodyGeo, paintMat);
-  hull.castShadow = false;
-  hull.receiveShadow = false;
-  const glass = new THREE.Mesh(geos.glassGeo, glassMat);
-  body.add(hull, glass);
-
-  // Subtle roof rails / trim / cargo bed / side mirrors
-  if (type.id === 'suv') {
-    const railGeo = new THREE.BoxGeometry(0.06, 0.08, L * 0.48);
-    const rL = new THREE.Mesh(railGeo, chromeMat); rL.position.set(-W * 0.32, 1.84, -0.3);
-    const rR = rL.clone(); rR.position.x = W * 0.32;
-    body.add(rL, rR);
-  } else if (type.id === 'pickup') {
-    const bed = new THREE.Mesh(new THREE.BoxGeometry(W * 0.80, 0.14, L * 0.39), trimMat);
-    bed.position.set(0, 1.12, -L * 0.28);
-    body.add(bed);
-  } else if (type.id === 'bus') {
-    const dest = new THREE.Mesh(new THREE.BoxGeometry(W * 0.56, 0.24, 0.08), new THREE.MeshBasicMaterial({ color: 0xffb800 }));
-    dest.position.set(0, 2.58, L * 0.50);
-    const roofAC = new THREE.Mesh(new THREE.BoxGeometry(W * 0.56, 0.22, 2.4), new THREE.MeshStandardMaterial({ color: 0xe6ebf2, roughness: 0.45 }));
-    roofAC.position.set(0, 2.94, 0.4);
-    body.add(dest, roofAC);
+  const paintMat = getPaint(type, colorHex);
+  const tailMat = MATS.tail.clone();
+  const hazardMat = MATS.hazard.clone();
+  for (const { material, geometry } of proto.parts) {
+    const own = material === MATS.paint ? paintMat
+      : material === MATS.tail ? tailMat
+      : material === MATS.hazard ? hazardMat
+      : material;
+    body.add(new THREE.Mesh(geometry, own));
   }
 
-  // Front grille + license plates + side mirrors + chrome exhaust
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(W * 0.52, type.id === 'bus' ? 0.26 : 0.2, 0.08), trimMat);
-  grille.position.set(0, geos.lightY - 0.12, L * 0.505);
-  const plateF = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 0.05), new THREE.MeshBasicMaterial({ color: 0xf4f6f9 }));
-  plateF.position.set(0, 0.44, L * 0.51);
-  const plateR = plateF.clone();
-  plateR.position.set(0, 0.52, -L * 0.51);
-  body.add(grille, plateF, plateR);
-
-  if (type.id !== 'bus') {
-    const mirGeo = new THREE.BoxGeometry(0.24, 0.1, 0.14);
-    const mL = new THREE.Mesh(mirGeo, paintMat); mL.position.set(-W * 0.52, geos.lightY + 0.34, L * 0.15);
-    const mR = mL.clone(); mR.position.x = W * 0.52;
-    const ex = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.22, 8).rotateX(Math.PI / 2), chromeMat);
-    ex.position.set(W * 0.28, 0.34, -L * 0.505);
-    body.add(mL, mR, ex);
-  }
-
-  // Detailed multi-spoke alloy wheels + rotors
-  const wheels = geos.wheelPos.map(([x, y, z, side]) => {
-    const w = makeAlloyWheel(x, y, z, geos.wheelR, geos.wheelW, side, tireMat, chromeMat, rotorMat);
-    body.add(w);
-    return w;
+  const wheels = proto.spokePos.map(([x, y, z]) => {
+    const spokes = new THREE.Mesh(proto.spokeGeo, MATS.chrome);
+    spokes.position.set(x, y, z);
+    body.add(spokes);
+    return spokes;
   });
 
-  // Headlights (+Z front) & Tail/Brake lights (-Z rear) & Amber Hazard Blinkers
-  const hGeo = new THREE.BoxGeometry(0.40, 0.12, 0.08);
-  const hL = new THREE.Mesh(hGeo, headMat); hL.position.set(-W * 0.34, geos.lightY, L * 0.502);
-  const hR = hL.clone(); hR.position.x = W * 0.34;
-  const tGeo = new THREE.BoxGeometry(0.42, 0.13, 0.08);
-  const tL = new THREE.Mesh(tGeo, tailMat); tL.position.set(-W * 0.34, geos.lightY, -L * 0.502);
-  const tR = tL.clone(); tR.position.x = W * 0.34;
-  const hazGeo = new THREE.BoxGeometry(0.14, 0.11, 0.09);
-  const hz1 = new THREE.Mesh(hazGeo, hazardMat); hz1.position.set(-W * 0.43, geos.lightY - 0.1, -L * 0.504);
-  const hz2 = hz1.clone(); hz2.position.x = W * 0.43;
-  const hz3 = hz1.clone(); hz3.position.set(-W * 0.43, geos.lightY - 0.1, L * 0.504);
-  const hz4 = hz3.clone(); hz4.position.x = W * 0.43;
-  body.add(hL, hR, tL, tR, hz1, hz2, hz3, hz4);
-
   // Soft feathered headlight projection on Neon Harbor
-  if (nightMode && sharedHeadlightTex) {
-    const beamGeo = new THREE.PlaneGeometry(W * 2.8, 14);
-    beamGeo.rotateX(-Math.PI / 2);
-    beamGeo.rotateY(Math.PI);
-    const beam = new THREE.Mesh(
-      beamGeo,
-      new THREE.MeshBasicMaterial({
-        map: sharedHeadlightTex,
-        transparent: true,
-        opacity: 0.32,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      })
-    );
-    beam.position.set(0, 0.17, L * 0.5 + 7.0);
+  if (nightMode) {
+    const beam = new THREE.Mesh(proto.beamGeo, beamMat);
+    beam.position.set(0, 0.17, type.length * 0.5 + 7.0);
     beam.renderOrder = 3;
     body.add(beam);
   }
 
-  return { root, body, wheels, tailMat, hazardMat, colorHex };
+  // Geometry and all other materials are shared between vehicles
+  const dispose = () => {
+    tailMat.dispose();
+    hazardMat.dispose();
+  };
+
+  return { root, body, wheels, tailMat, hazardMat, colorHex, dispose };
 }
 
 export function spawnTraffic(track, density = 'light') {

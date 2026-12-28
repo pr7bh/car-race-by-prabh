@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 
 const texLoader = new THREE.TextureLoader();
-const rgbeLoader = new RGBELoader();
+const hdrLoader = new HDRLoader();
 const dracoLoader = new DRACOLoader();
 dracoLoader.setDecoderPath('/draco/');
 const gltfLoader = new GLTFLoader();
@@ -19,6 +19,7 @@ const cache = {
   marshal: null,
   marshalPromise: null,
   hdri: {},
+  hdriPromises: {},
   pbr: {},
 };
 
@@ -95,53 +96,60 @@ export function preloadMarshal() {
   return cache.marshalPromise;
 }
 
+const HDRI_URLS = {
+  suncoast: '/hdri/suncoast.hdr',
+  alpine: '/hdri/alpine.hdr',
+  neon: '/hdri/night.hdr',
+  tokyo: '/hdri/night.hdr',
+};
+
+// Tracks sharing a sky share one HDRI
+export function getHDRIUrl(themeId) {
+  return HDRI_URLS[themeId] || HDRI_URLS.suncoast;
+}
+
+export function getLoadedHDRI(themeId) {
+  return cache.hdri[getHDRIUrl(themeId)] || null;
+}
+
+// The source image is only needed until its reflection map has been generated
+export function releaseHDRI(themeId) {
+  const url = getHDRIUrl(themeId);
+  if (cache.hdri[url]) cache.hdri[url].dispose();
+  delete cache.hdri[url];
+  delete cache.hdriPromises[url];
+}
+
 export function loadHDRI(themeId) {
-  if (cache.hdri[themeId]) return Promise.resolve(cache.hdri[themeId]);
-  const map = {
-    suncoast: '/hdri/suncoast.hdr',
-    alpine: '/hdri/alpine.hdr',
-    neon: '/hdri/night.hdr',
-    tokyo: '/hdri/night.hdr',
-  };
-  const url = map[themeId] || map.suncoast;
+  const url = getHDRIUrl(themeId);
+  if (cache.hdriPromises[url]) return cache.hdriPromises[url];
   const raw = new Promise((resolve) => {
-    rgbeLoader.load(
+    hdrLoader.load(
       url,
       (tex) => {
         tex.mapping = THREE.EquirectangularReflectionMapping;
-        cache.hdri[themeId] = tex;
+        cache.hdri[url] = tex;
         resolve(tex);
       },
       undefined,
       () => resolve(null)
     );
   });
-  return withTimeout(raw, 10000, null);
-}
-
-function loadTexAsync(url, isColor, repeatX = 1, repeatY = 1, aniso = MAX_ANISO) {
-  return new Promise((resolve) => {
-    const t = texLoader.load(
-      url,
-      () => resolve(t),
-      undefined,
-      () => resolve(t)
-    );
-    t.wrapS = THREE.RepeatWrapping;
-    t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(repeatX, repeatY);
-    t.anisotropy = Math.min(aniso, MAX_ANISO);
-    if (isColor) t.colorSpace = THREE.SRGBColorSpace;
+  cache.hdriPromises[url] = withTimeout(raw, 10000, null).then((tex) => {
+    if (!tex) delete cache.hdriPromises[url]; // allow a retry
+    return tex;
   });
+  return cache.hdriPromises[url];
 }
 
-function loadTex(url, isColor, repeatX = 1, repeatY = 1, aniso = MAX_ANISO) {
-  const t = texLoader.load(url);
+function loadTex(url, isColor, repeatX, repeatY, aniso, onDone) {
+  const t = texLoader.load(url, onDone, undefined, onDone);
   t.wrapS = THREE.RepeatWrapping;
   t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(repeatX, repeatY);
   t.anisotropy = Math.min(aniso, MAX_ANISO);
   if (isColor) t.colorSpace = THREE.SRGBColorSpace;
+  t.userData.shared = true; // cached across tracks: never disposed with one
   return t;
 }
 
@@ -149,11 +157,15 @@ export function getPBRSet(name, repeatX = 1, repeatY = 1) {
   const key = `${name}_${repeatX}_${repeatY}`;
   if (cache.pbr[key]) return cache.pbr[key];
   const base = `/textures/${name}`;
-  const set = {
-    map: loadTex(`${base}_diff.jpg`, true, repeatX, repeatY, MAX_ANISO),
-    normalMap: loadTex(`${base}_nor.jpg`, false, repeatX, repeatY, MAX_ANISO),
-    roughnessMap: loadTex(`${base}_rough.jpg`, false, repeatX, repeatY, Math.max(2, MAX_ANISO >> 1)),
-  };
+  const set = {};
+  const load = (slot, suffix, isColor, aniso) => new Promise((resolve) => {
+    set[slot] = loadTex(`${base}_${suffix}.jpg`, isColor, repeatX, repeatY, aniso, resolve);
+  });
+  set.ready = Promise.all([
+    load('map', 'diff', true, MAX_ANISO),
+    load('normalMap', 'nor', false, MAX_ANISO),
+    load('roughnessMap', 'rough', false, Math.max(2, MAX_ANISO >> 1)),
+  ]);
   cache.pbr[key] = set;
   return set;
 }
@@ -166,8 +178,8 @@ export async function preloadAllGameAssets(initialTrackId = 'suncoast', onProgre
     { label: 'VALKYRIE CONCEPT', detail: 'Streaming hypercar geometry...', run: () => preloadCarModel('valkyrie') },
     { label: 'RACE STARTER MARSHAL', detail: 'Preparing trackside marshal...', run: () => preloadMarshal() },
     { label: 'SUNCOAST HDRI SKY', detail: 'Loading 360° reflections...', run: () => loadHDRI(initialTrackId) },
-    { label: 'ASPHALT PBR MAPS', detail: 'Loading road textures...', run: () => withTimeout(Promise.all([loadTexAsync('/textures/asphalt_diff.jpg', true), loadTexAsync('/textures/asphalt_nor.jpg', false), loadTexAsync('/textures/asphalt_rough.jpg', false)]), 8000) },
-    { label: 'TERRAIN PBR MAPS', detail: 'Loading grass & bark textures...', run: () => withTimeout(Promise.all([loadTexAsync('/textures/grass_diff.jpg', true), loadTexAsync('/textures/grass_nor.jpg', false), loadTexAsync('/textures/bark_diff.jpg', true)]), 8000) },
+    { label: 'ASPHALT PBR MAPS', detail: 'Loading road textures...', run: () => withTimeout(getPBRSet('asphalt', 1, 1).ready, 8000) },
+    { label: 'TERRAIN PBR MAPS', detail: 'Loading grass & bark textures...', run: () => withTimeout(Promise.all([getPBRSet('grass', 38, 38).ready, getPBRSet('bark', 1, 3).ready]), 8000) },
   ];
 
   let completed = 0;

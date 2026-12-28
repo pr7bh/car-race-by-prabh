@@ -511,8 +511,10 @@ export function createSmokeTexture() {
 }
 
 export function createEnvTexture(topColor, horizonColor, bottomColor) {
-  const c = makeCanvas(512, 256);
+  // Same size as the real HDRIs, so swapping one in later does not force a shader recompile
+  const c = makeCanvas(1024, 512);
   const ctx = c.getContext('2d');
+  ctx.scale(2, 2);
   const g = ctx.createLinearGradient(0, 0, 0, 256);
   g.addColorStop(0.0, topColor);
   g.addColorStop(0.46, horizonColor);
@@ -593,6 +595,7 @@ export function createSkyDome(topColor, horizonColor, bottomColor, sunDir, sunCo
   });
 
   const dome = new THREE.Mesh(new THREE.SphereGeometry(980, 36, 24), skyMat);
+  dome.renderOrder = 10; // after other opaque objects, so hidden sky pixels are never shaded
   group.add(dome);
 
   if (theme === 'night') {

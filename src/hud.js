@@ -40,19 +40,15 @@ export class MinimapRenderer {
     const offX = (this.canvas.width - spanX * scale) * 0.5;
     const offZ = (this.canvas.height - spanZ * scale) * 0.5;
     this.bounds = { minX, minZ, scale, offX, offZ };
+    this.drawOutline();
   }
 
-  toCanvas(x, z) {
-    const b = this.bounds;
-    return [b.offX + (x - b.minX) * b.scale, b.offZ + (z - b.minZ) * b.scale];
-  }
-
-  draw(racers, traffic = []) {
-    if (!this.bounds || !this.samples.length) return;
-    const ctx = this.ctx;
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-
-    // Track outline
+  // The circuit never changes during a race: draw it once and reuse the picture
+  drawOutline() {
+    this.outline = this.outline || document.createElement('canvas');
+    this.outline.width = this.canvas.width;
+    this.outline.height = this.canvas.height;
+    const ctx = this.outline.getContext('2d');
     ctx.beginPath();
     for (let i = 0; i < this.samples.length; i += 2) {
       const p = this.samples[i].point;
@@ -76,6 +72,19 @@ export class MinimapRenderer {
     ctx.beginPath();
     ctx.arc(sx, sy, 3.5, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  toCanvas(x, z) {
+    const b = this.bounds;
+    return [b.offX + (x - b.minX) * b.scale, b.offZ + (z - b.minZ) * b.scale];
+  }
+
+  draw(racers, traffic = []) {
+    if (!this.bounds || !this.samples.length) return;
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+
+    ctx.drawImage(this.outline, 0, 0);
 
     // Traffic vehicles (subtle small markers; oncoming in amber)
     for (const v of traffic) {
@@ -128,7 +137,7 @@ export class HudController {
     this.minimap = new MinimapRenderer(document.getElementById('minimap-canvas'));
     this.bannerTimer = null;
     this.lastStandingsUpdate = 0;
-    this.minimapTick = 0;
+    this.lastMinimapDraw = 0;
     this._prev = {};
   }
 
@@ -202,22 +211,27 @@ export class HudController {
       this.elDriftPill.classList.add('hidden');
     }
 
-    this.minimapTick = (this.minimapTick + 1) & 1;
-    if (this.minimapTick === 0) {
+    // Minimap at ~30 Hz whatever the display's refresh rate
+    const now = performance.now();
+    if (now - this.lastMinimapDraw > 32) {
+      this.lastMinimapDraw = now;
       this.minimap.draw(racers, traffic);
     }
 
-    // Update live mini standings every 200ms
-    const now = performance.now();
+    // Update live mini standings every 200ms (touching the DOM only when the order changed)
     if (now - this.lastStandingsUpdate > 200) {
       this.lastStandingsUpdate = now;
       const sorted = [...racers].sort((a, b) => a.rank - b.rank);
-      this.elStandings.innerHTML = sorted
+      const html = sorted
         .map((r) => {
           const hex = `#${r.color.toString(16).padStart(6, '0')}`;
           return `<div class="st-row ${r.isPlayer ? 'player' : ''}"><span class="st-dot" style="background:${hex}"></span><span>${r.rank}.</span><span>${r.name}</span></div>`;
         })
         .join('');
+      if (this._prev.standings !== html) {
+        this._prev.standings = html;
+        this.elStandings.innerHTML = html;
+      }
     }
 
     return { rpm, speedRatio: ratio };

@@ -1,5 +1,6 @@
 :root {
   --bg-glass: rgba(10, 14, 24, 0.44);
+  --bg-hud: rgba(10, 14, 24, 0.6); /* HUD panels: no live blur over the 3D view, it costs GPU time every frame */
   --bg-glass-strong: rgba(8, 12, 22, 0.62);
   --border: rgba(255, 255, 255, 0.16);
   --accent: #ff3b30;
@@ -682,9 +683,8 @@ kbd {
 }
 
 .hud-card {
-  background: var(--bg-glass);
+  background: var(--bg-hud);
   border: 1px solid var(--border);
-  backdrop-filter: blur(10px);
   border-radius: 10px;
   padding: 8px 14px;
   transform: skewX(-8deg);
@@ -772,8 +772,7 @@ kbd {
 
 .icon-btn {
   border: 1px solid var(--border);
-  background: var(--bg-glass);
-  backdrop-filter: blur(10px);
+  background: var(--bg-hud);
   color: #fff;
   font-size: 11px;
   font-weight: 800;
@@ -793,9 +792,8 @@ kbd {
 }
 
 .minimap-wrap {
-  background: var(--bg-glass);
+  background: var(--bg-hud);
   border: 1px solid var(--border);
-  backdrop-filter: blur(10px);
   border-radius: 12px;
   padding: 8px;
   text-align: center;
@@ -818,7 +816,6 @@ kbd {
   border-radius: 99px;
   background: rgba(10, 14, 24, 0.28);
   border: 1px solid rgba(255, 92, 66, 0.52);
-  backdrop-filter: blur(4px);
   font-family: var(--font-display);
   font-size: 18px;
   font-weight: 900;
@@ -853,7 +850,6 @@ kbd {
   border-radius: 99px;
   background: rgba(255, 45, 32, 0.32);
   border: 1px solid rgba(255, 72, 60, 0.72);
-  backdrop-filter: blur(4px);
   color: #ffe2de;
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
   font-weight: 900;
@@ -885,7 +881,6 @@ kbd {
   border-radius: 99px;
   background: rgba(0, 212, 255, 0.11);
   border: 1px solid rgba(0, 212, 255, 0.48);
-  backdrop-filter: blur(4px);
   transform: skewX(-10deg);
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
 }
@@ -945,12 +940,11 @@ kbd {
 
 .nitro-bar-wrap {
   width: 210px;
-  background: var(--bg-glass);
+  background: var(--bg-hud);
   border: 1px solid var(--border);
   border-radius: 9px;
   padding: 7px 11px;
   transform: skewX(-8deg);
-  backdrop-filter: blur(10px);
 }
 
 .nitro-meta {
@@ -989,7 +983,6 @@ kbd {
   border-radius: 12px;
   padding: 10px 14px 8px;
   transform: skewX(-8deg);
-  backdrop-filter: blur(12px);
 }
 
 .rpm-bar {
@@ -1325,7 +1318,6 @@ kbd {
   border-radius: 18px;
   border: 1.5px solid rgba(255, 255, 255, 0.24);
   background: rgba(10, 14, 24, 0.36);
-  backdrop-filter: blur(6px);
   color: rgba(255, 255, 255, 0.94);
   font-size: 22px;
   font-weight: 900;
