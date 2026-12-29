@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getCarTemplate } from './assets.js';
 import { mergeMeshes } from './batching.js';
+import { createWheels, WHEELS } from './wheels.js';
 import {
   createCarbonTexture,
   createContactShadowTexture,
@@ -136,10 +137,13 @@ for (const name of ['paint', 'glass', 'tail', 'head', 'details']) {
 const prototypeCache = new Map();
 
 // Merge a GLB's dozens of meshes by material, once per model. Every car of that model then shares
-// the merged geometry. `slotFor(mesh)` names the per-car material slot (or null to keep its own).
-function getCarPrototype(carId, template, slotFor, wheelNames = []) {
+// the merged geometry. `slotFor(mesh)` names the per-car material slot (or null to keep its own),
+// `yaw` turns the front of the car to +z.
+function getCarPrototype(carId, template, slotFor, yaw = 0) {
   if (prototypeCache.has(carId)) return prototypeCache.get(carId);
-  const car = template.clone(true);
+  const model = template.clone(true);
+  model.rotation.y = yaw;
+  const car = new THREE.Group().add(model);
   car.updateMatrixWorld(true);
 
   const collect = (root, skip = []) => {
@@ -166,28 +170,28 @@ function getCarPrototype(carId, template, slotFor, wheelNames = []) {
     return meshes;
   };
 
-  const inverse = new THREE.Matrix4().copy(car.matrixWorld).invert();
-  const wheelNodes = wheelNames.map((name) => car.getObjectByName(name)).filter(Boolean);
+  const wheelNodes = WHEELS[carId].nodes.map((name) => car.getObjectByName(name));
   const prototype = {
     parts: mergeMeshes(collect(car, wheelNodes), car),
-    wheels: wheelNodes.map((node) => ({
-      name: node.name,
-      parentMatrix: new THREE.Matrix4().multiplyMatrices(inverse, node.parent.matrixWorld),
-      position: node.position.clone(),
-      quaternion: node.quaternion.clone(),
-      scale: node.scale.clone(),
-      parts: mergeMeshes(collect(node), node),
-    })),
+    wheelParts: mergeMeshes(wheelNodes.flatMap((node) => collect(node)), car),
   };
   prototypeCache.set(carId, prototype);
   return prototype;
 }
 
-function addParts(target, parts, materials) {
-  for (const { material, geometry } of parts) {
-    const own = SLOTS[material.name] === material ? materials[material.name] : material;
-    target.add(new THREE.Mesh(geometry, own));
+// Adds a model to the leaning `body`, and its wheels to `root`, so that they stay on the road.
+// `materials` are the ones of this car for the slots. Returns the wheels.
+function addModel(root, body, carId, { parts, wheelParts }, materials, { scale, position }) {
+  const own = ({ material }) => (SLOTS[material.name] === material ? materials[material.name] : material);
+  const wheels = createWheels(carId, wheelParts, own);
+  for (const [parent, meshes] of [[body, parts.map((part) => new THREE.Mesh(part.geometry, own(part)))], [root, wheels.meshes]]) {
+    const group = new THREE.Group();
+    group.scale.setScalar(scale);
+    group.position.copy(position);
+    group.add(...meshes);
+    parent.add(group);
   }
+  return wheels;
 }
 
 let cachedBodyGeo = null;
@@ -207,6 +211,8 @@ function addShadowCaster(body) {
   caster.castShadow = true;
   body.add(caster);
 }
+
+const VIPER_SCALE = 1.06;
 
 export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlightBeam = false, underglow = false, isPlayer = false, sunShadow = false } = {}) {
   if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
@@ -287,34 +293,10 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
     const black = { Interior_light: 0.02, Interior_dark: 0.02, plastic_gray: 0.03, Leather: 0.035 }[mesh.material.name];
     if (black) mesh.material.color.setScalar(black);
     return null;
-  }, ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr']);
+  }, Math.PI); // the only model that faces -z
   const materials = { paint: bodyMat, glass: glassMat, tail: tailMat, head: headMat, details: detailsMat };
 
-  // Real Ferrari 458 Italia GLB, oriented front nose to +Z
-  const car = new THREE.Group();
-  car.rotation.y = Math.PI;
-  car.scale.setScalar(1.06);
-  addParts(car, prototype.parts, materials);
-  body.add(car);
-
-  // Front wheels sit inside steering pivots so steering doesn't fight wheel spin!
-  const wheels = [];
-  const frontPivots = [];
-  prototype.wheels.forEach((proto) => {
-    const mount = new THREE.Group();
-    proto.parentMatrix.decompose(mount.position, mount.quaternion, mount.scale);
-    const pivot = new THREE.Group();
-    pivot.position.copy(proto.position);
-    const wheel = new THREE.Group();
-    wheel.quaternion.copy(proto.quaternion);
-    wheel.scale.copy(proto.scale);
-    addParts(wheel, proto.parts, materials);
-    pivot.add(wheel);
-    mount.add(pivot);
-    car.add(mount);
-    wheels.push(wheel);
-    if (proto.name === 'wheel_fl' || proto.name === 'wheel_fr') frontPivots.push(pivot);
-  });
+  const wheels = addModel(root, body, 'viper', prototype, materials, { scale: VIPER_SCALE, position: root.position });
 
   // Soft feathered dual-projector LED headlight ground projection (zero hard box!)
   if (addHeadlightBeam) {
@@ -382,8 +364,9 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
     flameL,
     flameR,
     flameMat,
-    wheels,
-    frontPivots,
+    turnWheels: wheels.turn,
+    wheelRadius: WHEELS.viper.front[2] * VIPER_SCALE,
+    spokes: WHEELS.viper.spokes,
     isFerrari: true,
     modelId: 'viper',
   };
@@ -424,10 +407,6 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
     root.add(glow);
   }
 
-  // Exact verified forward orientation per GLB (+Z = forward nose):
-  // - ferrari.glb: rear lights at +Z -> needs rotation.y = Math.PI
-  // - porsche911.glb: front bumper at +2.04 -> already +Z (rotation.y = 0)
-  // - valkyrie.glb (CarConcept): headlights at +2.18 -> already +Z (rotation.y = 0)
   const prototype = getCarPrototype(carId, template, (mesh) => {
     const nm = (mesh.name || '').toLowerCase();
     const matName = (mesh.material?.name || '').toLowerCase();
@@ -445,7 +424,7 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
   // Normalize to a real 4.68 m length, centered, with the tires on the ground
   if (!prototype.fit) {
     const box = new THREE.Box3();
-    prototype.parts.forEach(({ geometry }) => box.union(geometry.boundingBox));
+    [...prototype.parts, ...prototype.wheelParts].forEach(({ geometry }) => box.union(geometry.boundingBox));
     const scale = 4.68 / Math.max(box.max.x - box.min.x, box.max.z - box.min.z, 0.01);
     prototype.fit = {
       scale,
@@ -454,6 +433,7 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
         -box.min.y * scale,
         -(box.min.z + box.max.z) * 0.5 * scale
       ),
+      wheelRadius: (WHEELS[carId].front[2] - box.min.y) * scale,
     };
   }
 
@@ -476,11 +456,8 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
   });
   const tailMat = new THREE.MeshBasicMaterial({ color: 0x991010 });
 
-  const inner = new THREE.Group();
-  inner.scale.setScalar(prototype.fit.scale);
-  inner.position.copy(prototype.fit.position);
-  addParts(inner, prototype.parts, { paint: paintMat, glass: glassMat, tail: tailMat });
-  body.add(inner);
+  const materials = { paint: paintMat, glass: glassMat, tail: tailMat };
+  const wheels = addModel(root, body, carId, prototype, materials, prototype.fit);
 
   // Subtle rear brake bar overlay for Porsche so braking flares clearly!
   if (carId === 'apex911') {
@@ -547,8 +524,9 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
     flameL,
     flameR,
     flameMat,
-    wheels: [],
-    frontPivots: [],
+    turnWheels: wheels.turn,
+    wheelRadius: prototype.fit.wheelRadius,
+    spokes: WHEELS[carId].spokes,
     isFerrari: true,
     modelId: carId,
   };
@@ -873,7 +851,7 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
 
     for (let k = 0; k < 5; k++) {
       const sp = new THREE.Mesh(spokeGeo, rimMat);
-      sp.position.x = wc.side * 0.14;
+      sp.position.x = wc.side * 0.16;
       sp.rotation.x = (k / 5) * Math.PI;
       spin.add(sp);
     }
@@ -891,7 +869,11 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
     flameL,
     flameR,
     flameMat,
-    wheels,
-    frontPivots,
+    turnWheels(rolled, steer) {
+      for (const wheel of wheels) wheel.rotation.x = rolled;
+      for (const pivot of frontPivots) pivot.rotation.y = steer;
+    },
+    wheelRadius: 0.42,
+    spokes: 10,
   };
 }

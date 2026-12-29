@@ -42,6 +42,18 @@ export const ENGINES = {
   },
 };
 
+// Sounds of the menus: [start, length]. A file of its own, so that it is ready before anything is clicked.
+export const MENU_URL = '/audio/menu.mp3';
+export const MENU_SOUNDS = {
+  move0: [0.07, 0.05],
+  move1: [0.25, 0.028],
+  move2: [0.408, 0.035],
+  move3: [0.573, 0.05],
+  choose: [0.753, 0.2],
+  back: [1.083, 0.12],
+  start: [1.333, 1],
+};
+
 export const EFFECTS_URL = '/audio/effects.mp3';
 
 // Effects: [start, length]. The loops repeat seamlessly.

@@ -20,6 +20,7 @@ import { loadCity, Showroom } from './showroom.js';
 import { createSkyEnvironment, sceneTime } from './sky.js';
 import { createEnvTexture } from './textures.js';
 import { resolveTrafficInteractions, spawnTraffic, stepTraffic } from './traffic.js';
+import { ROAD_HEIGHT, roll } from './wheels.js';
 
 const STORAGE_KEY = 'apex_gt_records_v1';
 const BOARD_KEY = 'apex_gt_leaderboard_v1';
@@ -287,11 +288,13 @@ class RacingGame {
     if (!mesh || late) {
       if (late) this.needsWarmUp = true;
       mesh = createCarMesh(color, stripe, { carId: spec.id, addHeadlightBeam, underglow, isPlayer, sunShadow: !underglow && !LITE });
+      for (const part of mesh.root.children) part.position.y += ROAD_HEIGHT;
       this.carPool.set(key, mesh);
     }
     mesh.root.visible = true;
     mesh.root.rotation.set(0, 0, 0);
     mesh.body.rotation.set(0, 0, 0);
+    mesh.turnWheels(0, 0);
     mesh.flameL.visible = false;
     mesh.flameR.visible = false;
     return mesh;
@@ -402,6 +405,7 @@ class RacingGame {
         this.resolution.limit(screen === 'circuit' ? Infinity : SHOWROOM_RATIO);
         this.resolution.reset();
       },
+      play: (sound) => this.audio.playMenu(sound),
       toggleSound: () => this.toggleMute(),
       bestTime: (track, laps) => this.records[this.recordKey(track, laps)],
       board: (track, laps) => this.leaderboard[this.recordKey(track, laps)] || [],
@@ -437,6 +441,7 @@ class RacingGame {
     bands.className = 'wipe';
     bands.getBoundingClientRect(); // start from the left again
     bands.classList.add('in');
+    if (!this.reducedMotion) this.audio.playSweep();
     await pause(420);
     await change();
     bands.classList.replace('in', 'out');
@@ -478,7 +483,7 @@ class RacingGame {
         else if (e.code === 'KeyM') this.toggleMute();
         return;
       }
-      if (this.state === 'paused' && e.code.startsWith('Arrow')) moveFocus(this.pauseOverlay, e.code);
+      if (this.state === 'paused' && e.code.startsWith('Arrow') && moveFocus(this.pauseOverlay, e.code)) this.audio.playMenu('move');
       // Space and Enter still press the buttons of the pause menu and the results
       const driving = this.state === 'racing' || this.state === 'countdown';
       if (e.code.startsWith('Arrow') || (e.code === 'Space' && driving)) e.preventDefault();
@@ -486,8 +491,13 @@ class RacingGame {
       if (e.code === 'Enter' || e.code === 'Space') this.skipIntro();
 
       if (e.code === 'KeyP' || e.code === 'Escape') {
-        if (this.state === 'racing') this.pauseRace();
-        else if (this.state === 'paused') this.resumeRace();
+        if (this.state === 'racing') {
+          this.audio.playMenu('choose');
+          this.pauseRace();
+        } else if (this.state === 'paused') {
+          this.audio.playMenu('back');
+          this.resumeRace();
+        }
       } else if (e.code === 'KeyC' && (this.state === 'racing' || this.state === 'countdown')) {
         this.cycleCamera();
       } else if (e.code === 'KeyM') {
@@ -502,6 +512,21 @@ class RacingGame {
     });
 
     this.canvas.addEventListener('pointerdown', () => this.skipIntro());
+
+    // Every button of the menus has a sound, and so has the mouse on its way from one to the next
+    const entry = (target) => target.closest?.('.menu button, .overlay button, .hud-btn, #replay-overlay button');
+    document.addEventListener('click', (e) => {
+      const button = entry(e.target);
+      if (button) this.audio.playMenu(button.dataset.press ?? 'choose');
+    }, true); // first of all, as the click may close the screen
+    const mouse = { x: 0, y: 0 };
+    document.addEventListener('pointermove', (e) => Object.assign(mouse, { x: e.clientX, y: e.clientY }), { passive: true });
+    document.addEventListener('pointerover', (e) => {
+      const button = entry(e.target);
+      if (e.pointerType !== 'mouse' || !button || button.contains(e.relatedTarget)) return;
+      // A new screen can open under the resting mouse
+      if (e.clientX !== mouse.x || e.clientY !== mouse.y) this.audio.playMenu('move');
+    });
 
     // Buttons
     document.getElementById('btn-cam').addEventListener('click', () => this.cycleCamera());
@@ -1320,7 +1345,7 @@ class RacingGame {
           t: this.raceTime,
           racers: this.racers.map((r) => ({
             x: r.pos.x, y: r.pos.y, z: r.pos.z,
-            yaw: r.yaw, roll: r.roll, pitch: r.pitch, slope: r.slope || 0, boost: r.boosting,
+            yaw: r.yaw, roll: r.roll, pitch: r.pitch, slope: r.slope || 0, steer: r.steerVisual, boost: r.boosting,
           })),
         });
       }
@@ -1372,6 +1397,7 @@ class RacingGame {
       const span = Math.max(0.001, f1.t - f0.t);
       const a = THREE.MathUtils.clamp((this.replayTime - f0.t) / span, 0, 1);
 
+      const moved = this._tmpOff.copy(this.player.pos).negate();
       this.racers.forEach((r, ri) => {
         const s0 = f0.racers[ri];
         const s1 = f1.racers[ri];
@@ -1383,6 +1409,9 @@ class RacingGame {
         while (dy > Math.PI) dy -= Math.PI * 2;
         while (dy < -Math.PI) dy += Math.PI * 2;
         const yaw = s0.yaw + dy * a;
+        const ahead = (x - r.pos.x) * Math.sin(yaw) + (z - r.pos.z) * Math.cos(yaw);
+        r.wheelSpin = roll(r.wheelSpin, ahead, r.mesh.wheelRadius, r.mesh.spokes);
+        r.mesh.turnWheels(r.wheelSpin, THREE.MathUtils.lerp(s0.steer, s1.steer, a));
         r.pos.set(x, y, z);
         r.yaw = yaw;
         r.mesh.root.position.set(x, y, z);
@@ -1400,6 +1429,10 @@ class RacingGame {
         document.getElementById('replay-cam-label').textContent = REPLAY_CAMS[camIdx];
       }
       const p = this.player;
+      // The cameras travel along with the car, or they would fall far behind at speed
+      moved.add(p.pos);
+      this.camPos.add(moved);
+      this.camLook.add(moved);
       const fx = Math.sin(p.yaw);
       const fz = Math.cos(p.yaw);
       const rx = -fz;

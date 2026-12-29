@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeMeshes } from './batching.js';
 import { LITE } from './scenery.js';
 import { createContactShadowTexture, createHeadlightConeTexture } from './textures.js';
+import { ROAD_HEIGHT, roll } from './wheels.js';
 
 const profileCache = {};
 
@@ -210,6 +211,8 @@ function getPaint(type, colorHex) {
   return paintCache.get(key);
 }
 
+const SPOKES = 8;
+
 // Build each vehicle type once, merged by material. A wheel's tire, rotor and rim ring look the
 // same at any rotation, so they join the static body and only the spokes spin.
 function getVehiclePrototype(type) {
@@ -277,9 +280,9 @@ function getVehiclePrototype(type) {
   }
   const spokes = new THREE.Group();
   const spokeGeo = new THREE.BoxGeometry(0.05, r * 1.18, r * 0.14);
-  for (let k = 0; k < 4; k++) {
+  for (let k = 0; k < SPOKES / 2; k++) {
     const sp = new THREE.Mesh(spokeGeo, MATS.chrome);
-    sp.rotation.x = (k / 4) * Math.PI;
+    sp.rotation.x = (k / SPOKES) * Math.PI * 2;
     spokes.add(sp);
   }
 
@@ -287,6 +290,7 @@ function getVehiclePrototype(type) {
     parts: mergeMeshes(model.children, model),
     spokeGeo: mergeMeshes(spokes.children, spokes)[0].geometry,
     spokePos: geos.wheelPos.map(([x, y, z, side]) => [x + side * (w * 0.42), y, z]),
+    wheelRadius: r,
     shadowGeo: new THREE.PlaneGeometry(W * 1.38, L * 1.22),
     beamGeo: new THREE.PlaneGeometry(W * 2.8, 14).rotateX(-Math.PI / 2).rotateY(Math.PI),
   };
@@ -311,6 +315,7 @@ export function createTrafficMesh(type, colorHex, { nightMode = false } = {}) {
   const proto = getVehiclePrototype(type);
   const root = new THREE.Group();
   const body = new THREE.Group();
+  body.position.y = ROAD_HEIGHT;
   root.add(body);
 
   // Soft oval contact shadow raised cleanly above asphalt to eliminate Z-fighting flicker
@@ -354,7 +359,7 @@ export function createTrafficMesh(type, colorHex, { nightMode = false } = {}) {
     hazardMat.dispose();
   };
 
-  return { root, body, wheels, tailMat, hazardMat, colorHex, dispose };
+  return { root, body, wheels, wheelRadius: proto.wheelRadius, tailMat, hazardMat, colorHex, dispose };
 }
 
 export function spawnTraffic(track, density = 'light') {
@@ -470,7 +475,7 @@ export function stepTraffic(traffic, track, dt, effects) {
 
       // Hood smoke & tire skid mark while sliding
       const spd = Math.hypot(v.vx, v.vz);
-      v.wheelSpin += spd * dt * 1.4;
+      v.wheelSpin = roll(v.wheelSpin, spd * dt, v.mesh.wheelRadius, SPOKES);
       if (effects) {
         v.smokeAccum += dt;
         if (v.smokeAccum > 0.14) {
@@ -577,7 +582,7 @@ export function stepTraffic(traffic, track, dt, effects) {
 
     v.pos.set(px + rx * v.laneOffset, py, pz + rz * v.laneOffset);
     v.yaw = Math.atan2(tx * v.dirSign, tz * v.dirSign);
-    v.wheelSpin += v.speed * dt * 2.1;
+    v.wheelSpin = roll(v.wheelSpin, v.speed * dt, v.mesh.wheelRadius, SPOKES);
 
     v.mesh.root.position.copy(v.pos);
     v.mesh.root.rotation.set(-THREE.MathUtils.lerp(s0.tangent.y, s1.tangent.y, frac) * v.dirSign, v.yaw, 0, 'YXZ');

@@ -1,4 +1,4 @@
-import { EFFECTS, EFFECTS_URL, ENGINES } from './audio-bank.js';
+import { EFFECTS, EFFECTS_URL, ENGINES, MENU_SOUNDS, MENU_URL } from './audio-bank.js';
 import { gearFor, revsIn } from './gearbox.js';
 import { Music } from './music.js';
 
@@ -11,6 +11,7 @@ const MIN_GEAR_TIME = 0.42; // a gear stays in at least this long, the limiter b
 const PASS_PEAK = 1.55; // seconds into the "pass" recording at which the car is right beside you
 const HEARING_RANGE = 75; // how far away rivals can be heard
 const MASTER_LEVEL = 0.9;
+const MENU_LEVELS = { move: 0.6, choose: 0.7, back: 0.7, start: 0.55 };
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -142,6 +143,8 @@ export class SoundEngine {
     this.music = new Music();
     this.files = null; // downloads in progress, by name
     this.effects = null; // decoded effects
+    this.menuSounds = null; // decoded sounds of the menus
+    this.click = 0; // which of the four clicks of a moving highlight was last
     this.engines = {}; // decoded engines by car id
     this.voices = new Map(); // racer -> EngineVoice
     this.loops = {};
@@ -177,6 +180,9 @@ export class SoundEngine {
     this.files = { effects: get(EFFECTS_URL) };
     for (const id in ENGINES) this.files[id] = get(ENGINES[id].url);
     for (const name in this.files) this.files[name].catch((err) => console.warn('Sound not available:', err.message));
+    // Decoded right away, so that even the first click can be heard
+    get(MENU_URL).then((file) => new OfflineAudioContext(1, 1, 44100).decodeAudioData(file))
+      .then((buffer) => { this.menuSounds = buffer; }, (err) => console.warn('Sound not available:', err.message));
   }
 
   // Browsers only allow sound after a click, tap or key press
@@ -251,12 +257,17 @@ export class SoundEngine {
   }
 
   // Play a recording once
-  #play(name, volume, { rate = 1, delay = 0, pan = 0, panTo = pan, panTime = 0 } = {}) {
+  #play(name, volume, options) {
     if (!this.effects || this.muted) return;
-    const [start, length] = EFFECTS[name];
+    const { source, gain } = this.#shot(this.effects, EFFECTS[name], volume, options);
+    this.shots.add(gain);
+    source.onended = () => this.shots.delete(gain);
+  }
+
+  #shot(buffer, [start, length], volume, { rate = 1, delay = 0, from = 0, pan = 0, panTo = pan, panTime = 0 } = {}) {
     const t = this.ctx.currentTime + delay;
     const source = this.ctx.createBufferSource();
-    source.buffer = this.effects;
+    source.buffer = buffer;
     source.playbackRate.value = rate;
     const gain = this.ctx.createGain();
     gain.gain.value = volume;
@@ -269,9 +280,8 @@ export class SoundEngine {
     } else {
       gain.connect(this.output);
     }
-    source.start(t, start, length);
-    this.shots.add(gain.gain);
-    source.onended = () => this.shots.delete(gain.gain);
+    source.start(t, start + from, length - from);
+    return { source, gain: gain.gain };
   }
 
   // Unburnt fuel banging in the hot exhaust
@@ -415,6 +425,22 @@ export class SoundEngine {
     for (const shot of this.shots) shot.setTargetAtTime(0, t, 0.15);
     this.wasDrifting = 0;
     this.lastThrottle = 0;
+  }
+
+  // Sounds of the menus: 'move', 'choose', 'back' or 'start'. A choice often leads to `silence`, but they ring out.
+  playMenu(name) {
+    if (!this.ctx || !this.menuSounds || this.muted) return;
+    let sound = name;
+    if (name === 'move') {
+      this.click = (this.click + 1 + Math.floor(Math.random() * 3)) % 4; // never the same one twice in a row
+      sound = `move${this.click}`;
+    }
+    this.#shot(this.menuSounds, MENU_SOUNDS[sound], MENU_LEVELS[name], { rate: 0.97 + Math.random() * 0.06 });
+  }
+
+  // A car rushes past from left to right while the screen changes
+  playSweep() {
+    if (this.ctx) this.#play('pass', 0.4, { rate: 1.2, from: PASS_PEAK - 0.55, pan: -0.8, panTo: 0.8, panTime: 0.9 });
   }
 
   playBeep(finalGo = false) {

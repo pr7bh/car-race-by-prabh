@@ -89,7 +89,7 @@
       </header>
 
       <nav class="menu-screen menu-home" data-screen="home" aria-label="Main menu">
-        <button id="start-btn" class="nav-item nav-race" type="button" data-row>
+        <button id="start-btn" data-press="start" class="nav-item nav-race" type="button" data-row>
           <span class="nav-label">Race</span><span class="nav-note" id="note-race"></span>
         </button>
         <button class="nav-item" type="button" data-row data-open="garage">
@@ -186,8 +186,8 @@
       </section>
 
       <footer class="menu-bar">
-        <button id="menu-back" class="bar-btn" type="button">Back</button>
-        <button id="menu-race" class="bar-btn bar-race" type="button">Race</button>
+        <button id="menu-back" data-press="back" class="bar-btn" type="button">Back</button>
+        <button id="menu-race" data-press="start" class="bar-btn bar-race" type="button">Race</button>
         <p class="menu-hints"><span id="hint-choose"></span><span><kbd>Enter</kbd> Select</span><span class="hint-back"><kbd>Esc</kbd> Back</span></p>
       </footer>
     </div>
@@ -284,8 +284,8 @@
       <div class="pause-panel">
         <h2 class="overlay-title">Paused</h2>
         <button id="btn-resume" class="nav-item nav-race" type="button" data-row><span class="nav-label">Resume</span></button>
-        <button id="btn-restart" class="nav-item" type="button" data-row><span class="nav-label">Restart race</span></button>
-        <button id="btn-quit" class="nav-item" type="button" data-row><span class="nav-label">Main menu</span></button>
+        <button id="btn-restart" data-press="start" class="nav-item" type="button" data-row><span class="nav-label">Restart race</span></button>
+        <button id="btn-quit" data-press="back" class="nav-item" type="button" data-row><span class="nav-label">Main menu</span></button>
       </div>
     </div>
 
@@ -312,10 +312,10 @@
           <div class="standings-table" id="res-leaderboard"></div>
         </section>
         <div class="results-actions">
-          <button id="btn-retry" class="bar-btn bar-race" type="button">Race again</button>
-          <button id="btn-next-track" class="bar-btn" type="button">Next circuit</button>
+          <button id="btn-retry" data-press="start" class="bar-btn bar-race" type="button">Race again</button>
+          <button id="btn-next-track" data-press="start" class="bar-btn" type="button">Next circuit</button>
           <button id="btn-replay" class="bar-btn" type="button">Replay</button>
-          <button id="btn-menu" class="bar-btn" type="button">Main menu</button>
+          <button id="btn-menu" data-press="back" class="bar-btn" type="button">Main menu</button>
         </div>
       </div>
     </div>
@@ -326,7 +326,7 @@
       <span class="replay-label">Replay</span>
       <span class="replay-cam-label" id="replay-cam-label">Helicopter</span>
       <div class="replay-track"><div id="replay-progress" class="replay-fill"></div></div>
-      <button id="btn-exit-replay" class="icon-btn">Exit</button>
+      <button id="btn-exit-replay" data-press="back" class="icon-btn">Exit</button>
     </div>
 
     <!-- Sweeps across the screen when the scene changes -->

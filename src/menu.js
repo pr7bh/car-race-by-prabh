@@ -61,10 +61,10 @@ export function leaderboardRows(entries) {
 }
 
 // Up and down between the rows of a screen, left and right between the options of a row.
-// Works for every element with `data-row`: a single button, or a group of them.
+// Works for every element with `data-row`: a single button, or a group of them. True if it went to another row.
 export function moveFocus(root, key) {
   const rows = [...root.querySelectorAll('[data-row]')].filter((row) => row.offsetParent);
-  if (!rows.length) return;
+  if (!rows.length) return false;
   const options = (row) => (row.matches('button') ? [row] : [...row.querySelectorAll('button')]);
   const current = document.activeElement;
   const at = rows.findIndex((row) => row.contains(current));
@@ -72,20 +72,24 @@ export function moveFocus(root, key) {
     const next = rows[at < 0 ? 0 : (at + (key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length];
     const list = options(next);
     (list.find((b) => b.getAttribute('aria-pressed') === 'true') ?? list[0]).focus();
-  } else if (at >= 0) {
+    return document.activeElement !== current;
+  }
+  if (at >= 0) {
     const list = options(rows[at]);
-    if (list.length < 2) return;
+    if (list.length < 2) return false;
     const step = key === 'ArrowRight' ? 1 : list.length - 1;
     const button = list[(list.indexOf(current) + step) % list.length];
     button.focus();
     button.click();
   }
+  return false;
 }
 
 export class Menu {
-  // `pick`: functions for every choice, `race`: start, `opened`: called with the name of each screen
-  constructor({ tracks, cars, pick, race, opened, toggleSound, bestTime, board }) {
-    Object.assign(this, { tracks, cars, opened, bestTime, board });
+  // `pick`: functions for every choice, `race`: start, `opened`: called with the name of each screen,
+  // `play`: a sound for what the keyboard does (clicks have theirs already)
+  constructor({ tracks, cars, pick, race, opened, play, toggleSound, bestTime, board }) {
+    Object.assign(this, { tracks, cars, opened, play, bestTime, board });
     this.root = $('menu-overlay');
     this.screens = [...this.root.querySelectorAll('.menu-screen')];
     this.screen = 'home';
@@ -162,10 +166,11 @@ export class Menu {
   // Returns true if the key was meant for the menu
   key(code) {
     if (code.startsWith('Arrow')) {
-      moveFocus(this.screens.find((el) => el.dataset.screen === this.screen), code);
+      if (moveFocus(this.screens.find((el) => el.dataset.screen === this.screen), code)) this.play('move');
       return true;
     }
     if ((code === 'Escape' || code === 'Backspace') && this.screen !== 'home') {
+      this.play('back');
       this.open('home');
       return true;
     }

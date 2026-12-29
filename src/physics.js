@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { roll } from './wheels.js';
 
 export function createRacerState({ id, name, isPlayer, spec, color, stripe, slot, mesh, startLap = 1 }) {
   return {
@@ -192,7 +193,9 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
   // Query nearest track point
   const q = track.query(racer.pos.x, racer.pos.z, racer.trackIndex);
   racer.trackIndex = q.index;
-  racer.pos.y = THREE.MathUtils.lerp(racer.pos.y, q.elevation, Math.min(1, dt * 18));
+  // Climb with the slope, or the car would sink into hills and float down from them. The rest is smoothed.
+  const climb = (racer.vx * q.tangent.x + racer.vz * q.tangent.z) * q.tangent.y * dt;
+  racer.pos.y = THREE.MathUtils.lerp(racer.pos.y + climb, q.elevation, Math.min(1, dt * 18));
 
   // Surface detection
   racer.onCurb = q.absLateral > track.roadHalf - 0.5 && q.absLateral < track.roadHalf + 1.5;
@@ -306,7 +309,7 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
   const targetPitch = THREE.MathUtils.clamp((controls.brake > 0 ? 0.05 : 0) - (controls.throttle * (racer.boosting ? 0.065 : 0.025)), -0.075, 0.06);
   racer.roll = THREE.MathUtils.lerp(racer.roll, targetRoll, Math.min(1, dt * 10));
   racer.pitch = THREE.MathUtils.lerp(racer.pitch, targetPitch, Math.min(1, dt * 10));
-  racer.wheelSpin += fwd * dt * 1.85;
+  racer.wheelSpin = roll(racer.wheelSpin, fwd * dt, racer.mesh.wheelRadius, racer.mesh.spokes);
 
   const curbShake = racer.onCurb && racer.speed > 12 ? Math.sin(raceTime * 42) * 0.015 : 0;
 
@@ -319,8 +322,7 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
   m.body.rotation.z = racer.roll;
   m.body.rotation.x = racer.pitch;
 
-  m.frontPivots.forEach((p) => { p.rotation.y = racer.steerVisual; });
-  m.wheels.forEach((w) => { w.rotation.x = racer.wheelSpin; });
+  m.turnWheels(racer.wheelSpin, racer.steerVisual);
 
   racer.braking = controls.brake > 0 || isDriftingInput;
   m.tailMat.color.setHex(racer.braking ? 0xff2222 : 0x700c0c);
