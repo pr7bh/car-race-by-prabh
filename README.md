@@ -9,6 +9,7 @@ A 3D browser car racing game built with **Three.js** and **Vite**.
 - **3 GT Cars:** GT-R Viper, Apex 911, and Valkyrie V8 with clearcoat paint, steering/spinning wheels, flared arches, rear LED lightbar, multi-spoke rims with red calipers, suspension pitch & roll, and nitro exhaust flames.
 - **Driving Physics & AI:** Arcade-sim drifting (`Space`) that charges **Nitro** (`Shift` / `E` / `N`), launch boost on green, 3 AI opponents (Club / Pro / Ace), spark collisions, and persistent best-time records.
 - **Recorded Sound:** Real engine recordings blended by revs through a six-speed gearbox, exhaust backfires, tire squeal, curbs, gravel, crashes, passing traffic with Doppler, and a grandstand crowd.
+- **Music:** Songs play in a loop all the time, in the menus and in the race. They come from `src/music/`: put your own files (mp3, m4a or ogg) there. The folder is empty in this repository, because most songs may not be published.
 - **Race Starter:** A motion-captured starter in a red bikini and red stiletto heels walks onto the grid with a checkered flag, points out both rows of cars, throws her arms up and drops the flag for GO. Flag and hair move in the wind of the passing cars.
 
 ## Controls

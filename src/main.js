@@ -24,6 +24,7 @@ const STORAGE_KEY = 'apex_gt_records_v1';
 const BOARD_KEY = 'apex_gt_leaderboard_v1';
 const DIFF_MULT = { easy: 0.84, normal: 0.96, hard: 1.06 };
 const COUNTDOWN = 3.2;
+const RACE_MUSIC = 1.2; // how loud the songs are against the engines, compared with the menu
 const CAM_MODES = ['chase', 'far', 'hood'];
 const SHOWROOM_RATIO = 1.5; // canvas pixels per screen pixel behind the menu
 const REPLAY_CAMS = ['Helicopter', 'Low wheel', 'Chase', 'Trackside'];
@@ -1052,6 +1053,11 @@ class RacingGame {
     this.audio.update(dt, cue);
   }
 
+  // The songs never stop. They keep up with the engines in the race, and make room for the one revving in the garage.
+  updateMusic() {
+    this.audio.music.setShare(this.revTime > 0 ? 0.3 : this.state === 'racing' ? RACE_MUSIC : 1);
+  }
+
   onPlayerImpact(strength, isHeavy = false, label = '') {
     this.camShake = Math.max(this.camShake, strength * (isHeavy ? 1.45 : 0.9));
     this.audio.playImpact(strength, isHeavy);
@@ -1160,6 +1166,7 @@ class RacingGame {
     const gapMs = now - this.lastFrame;
     const rawDt = Math.min(0.05, Math.max(0.001, gapMs / 1000));
     this.lastFrame = now;
+    this.updateMusic();
 
     if (this.warmingUp) return;
 

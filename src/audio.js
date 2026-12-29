@@ -1,5 +1,6 @@
 import { EFFECTS, EFFECTS_URL, ENGINES } from './audio-bank.js';
 import { gearFor, revsIn } from './gearbox.js';
+import { Music } from './music.js';
 
 // Sound built from recordings of real cars, tires, crashes and crowds. An engine is a row of short
 // loops recorded at different engine speeds: the two closest to the current speed play together,
@@ -138,6 +139,7 @@ export class SoundEngine {
   constructor() {
     this.ctx = null;
     this.muted = false;
+    this.music = new Music();
     this.files = null; // downloads in progress, by name
     this.effects = null; // decoded effects
     this.engines = {}; // decoded engines by car id
@@ -155,8 +157,13 @@ export class SoundEngine {
 
     document.addEventListener('visibilitychange', () => {
       if (!this.ctx) return;
-      if (document.hidden) this.ctx.suspend().catch(() => {});
-      else this.ctx.resume().catch(() => {});
+      if (document.hidden) {
+        this.ctx.suspend().catch(() => {});
+        this.music.pause();
+      } else {
+        this.ctx.resume().catch(() => {});
+        this.music.resume();
+      }
     });
   }
 
@@ -176,6 +183,7 @@ export class SoundEngine {
   unlock(ctx = null) {
     if (this.ctx) {
       if (this.ctx.state === 'suspended' && !document.hidden) this.ctx.resume().catch(() => {});
+      this.music.resume();
       return;
     }
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -193,6 +201,7 @@ export class SoundEngine {
     this.master = this.ctx.createGain();
     this.master.gain.value = this.muted ? 0 : MASTER_LEVEL;
     this.output.connect(this.master).connect(this.ctx.destination);
+    this.music.connect(this.ctx, this.master);
 
     this.preload();
     this.ready = Promise.allSettled(
@@ -210,6 +219,7 @@ export class SoundEngine {
 
   setMuted(muted) {
     this.muted = muted;
+    this.music.setMuted(muted);
     if (this.ctx) this.master.gain.setTargetAtTime(muted ? 0 : MASTER_LEVEL, this.ctx.currentTime, 0.03);
   }
 
@@ -391,7 +401,7 @@ export class SoundEngine {
     }
   }
 
-  // Everything off, for menus, pause and replay
+  // Everything but the music off, for menus, pause and replay
   silence(tau = 0.08) {
     this.active = false;
     if (!this.ctx) return;
