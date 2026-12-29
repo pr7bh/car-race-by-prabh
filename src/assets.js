@@ -183,35 +183,35 @@ export function getPBRSet(name, repeatX = 1, repeatY = 1) {
 // Progress-tracked preloader for smooth, stall-free startup experience
 export async function preloadAllGameAssets(onProgress = () => {}) {
   const tasks = [
-    { label: 'FERRARI 458 ITALIA', detail: 'Streaming supercar geometry...', run: () => preloadCarModel('viper') },
-    { label: 'PORSCHE 911 GT', detail: 'Streaming coupe geometry...', run: () => preloadCarModel('apex911') },
-    { label: 'VALKYRIE CONCEPT', detail: 'Streaming hypercar geometry...', run: () => preloadCarModel('valkyrie') },
-    { label: 'RACE STARTER MARSHAL', detail: 'Preparing trackside marshal...', run: () => preloadMarshal() },
-    { label: 'ASPHALT PBR MAPS', detail: 'Loading road textures...', run: () => withTimeout(getPBRSet('asphalt', 5, 5).ready, 8000) },
-    { label: 'TERRAIN PBR MAPS', detail: 'Loading grass & bark textures...', run: () => withTimeout(Promise.all([getPBRSet('grass', 60, 60).ready, getPBRSet('bark', 1, 3).ready]), 8000) },
+    { label: 'Rolling out the cars', run: () => preloadCarModel('viper') },
+    { label: 'Rolling out the cars', run: () => preloadCarModel('apex911') },
+    { label: 'Rolling out the cars', run: () => preloadCarModel('valkyrie') },
+    { label: 'Calling the race starter', run: () => preloadMarshal() },
+    { label: 'Laying the asphalt', run: () => withTimeout(getPBRSet('asphalt', 5, 5).ready, 8000) },
+    { label: 'Planting the trees', run: () => withTimeout(Promise.all([getPBRSet('grass', 60, 60).ready, getPBRSet('bark', 1, 3).ready]), 8000) },
   ];
 
   let completed = 0;
   const total = tasks.length + 1; // +1 reserved for scene build & shader warm-up
 
-  const report = (label, detail) => {
+  const report = (label) => {
     const pct = Math.min(92, Math.round((completed / total) * 100));
-    onProgress({ pct, label, detail });
+    onProgress({ pct, label });
   };
 
-  report('INITIALIZING GARAGE...', `0 / ${tasks.length} assets ready`);
+  report('Opening the garage');
 
   // Run all downloads in parallel with smooth per-completion progress reporting
   await Promise.all(
     tasks.map((task) =>
       task.run().finally(() => {
         completed += 1;
-        report(task.label, `${completed} / ${tasks.length} assets ready`);
+        report(task.label);
       })
     )
   );
 
   // Brief yield so browser paints 88-92% cleanly before compiling shaders
-  onProgress({ pct: 94, label: 'BUILDING CIRCUIT...', detail: 'Generating track & compiling shaders' });
+  onProgress({ pct: 94, label: 'Building the circuit' });
   await new Promise((r) => setTimeout(r, 40));
 }

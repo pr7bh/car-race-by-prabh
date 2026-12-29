@@ -2,15 +2,31 @@ import * as THREE from 'three';
 import { createCheckerTexture } from './textures.js';
 
 // Checkered flag on a hand-held pole. The cloth is simulated: a net of points that hangs from the
-// pole, is pulled by gravity and pushed by the wind, and may not stretch.
+// pole, is pulled by gravity and pushed by the wind, and may not stretch. What you see is a smooth
+// surface through these points.
 
 const COLUMNS = 11; // points away from the pole
 const ROWS = 7; // points along the pole
+const FINE = 3; // faces of the surface along one thread of the net
 const STEP = 1 / 120;
 const GRAVITY = 13;
 const AIR_GRIP = 5.5; // how strongly the air takes the cloth along
 const MAX_WIND = 24;
 const ITERATIONS = 5;
+
+// How each point of the surface follows from four points of the net in a row (Catmull-Rom curve):
+// the first of the four, and the weight of each
+const curve = (count) => Array.from({ length: (count - 1) * FINE + 1 }, (_, i) => {
+  const from = Math.min(count - 2, Math.floor(i / FINE));
+  const t = i / FINE - from;
+  const [a, b, c, d] = [-t * t * t + 2 * t * t - t, 3 * t * t * t - 5 * t * t + 2, -3 * t * t * t + 4 * t * t + t, t * t * t - t * t].map((w) => w / 2);
+  // The cloth goes straight on where it ends
+  if (from === 0) return [0, b + 2 * a, c - a, d, 0];
+  if (from === count - 2) return [count - 4, 0, a, b - d, c + 2 * d];
+  return [from - 1, a, b, c, d];
+});
+const ACROSS = curve(COLUMNS);
+const ALONG = curve(ROWS);
 
 const _up = new THREE.Vector3(0, 1, 0);
 const _q = new THREE.Quaternion();
@@ -33,7 +49,7 @@ export function createFlag({ length, below, width, height }) {
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.repeat.set(0.5, 1.5); // 8 x 6 squares
-  const geo = new THREE.PlaneGeometry(width, height, COLUMNS - 1, ROWS - 1);
+  const geo = new THREE.PlaneGeometry(width, height, ACROSS.length - 1, ALONG.length - 1);
   const cloth = new THREE.Mesh(
     geo,
     new THREE.MeshLambertMaterial({ map: texture, emissive: 0xffffff, emissiveMap: texture, emissiveIntensity: 0.22, side: THREE.DoubleSide })
@@ -43,14 +59,14 @@ export function createFlag({ length, below, width, height }) {
   geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), Math.hypot(width, height / 2)); // wherever it blows
   group.add(pole, cloth);
 
-  const positions = geo.attributes.position;
-  const normals = geo.attributes.normal;
-  const pos = positions.array;
+  const normals = geo.attributes.normal.array;
+  const pos = new Float32Array(COLUMNS * ROWS * 3);
   const last = new Float32Array(pos.length);
   const dx = width / (COLUMNS - 1);
   const dy = height / (ROWS - 1);
 
-  // Threads of the net: [point, point, length, stiffness]
+  // Threads of the net: [point, point, length, stiffness], and then the same in plain lists of numbers,
+  // because the simulation goes through them thousands of times a second
   const threads = [];
   const at = (row, column) => row * COLUMNS + column;
   for (let r = 0; r < ROWS; r++) {
@@ -61,10 +77,17 @@ export function createFlag({ length, below, width, height }) {
         threads.push([at(r, c), at(r + 1, c + 1), Math.hypot(dx, dy), 0.5]);
         threads.push([at(r + 1, c), at(r, c + 1), Math.hypot(dx, dy), 0.5]);
       }
-      if (c + 2 < COLUMNS) threads.push([at(r, c), at(r, c + 2), dx * 2, 0.12]); // resists folding
-      if (r + 2 < ROWS) threads.push([at(r, c), at(r + 2, c), dy * 2, 0.12]);
+      if (c + 2 < COLUMNS) threads.push([at(r, c), at(r, c + 2), dx * 2, 0.3]); // resists folding
+      if (r + 2 < ROWS) threads.push([at(r, c), at(r + 2, c), dy * 2, 0.3]);
     }
   }
+  const loose = threads.filter(([a, b]) => a % COLUMNS || b % COLUMNS); // not along the pole
+  const ends = Uint16Array.from(loose.flatMap(([a, b]) => [a * 3, b * 3]));
+  const lengths = Float32Array.from(loose.map(([, , length]) => length));
+  // How much of a correction each end takes. The pole does not give way.
+  const pulls = Float32Array.from(loose.flatMap(([a, b, , stiffness]) => (
+    a % COLUMNS === 0 ? [0, stiffness] : b % COLUMNS === 0 ? [stiffness, 0] : [stiffness / 2, stiffness / 2]
+  )));
 
   const grip = new THREE.Vector3();
   const lastGrip = new THREE.Vector3(1e6, 0, 0);
@@ -102,9 +125,10 @@ export function createFlag({ length, below, width, height }) {
     for (let r = 0; r < ROWS; r++) {
       for (let c = 1; c < COLUMNS; c++) {
         const i = at(r, c) * 3;
-        const nx = normals.array[i];
-        const ny = normals.array[i + 1];
-        const nz = normals.array[i + 2];
+        const n = (r * ACROSS.length + c) * FINE * 3;
+        const nx = normals[n];
+        const ny = normals[n + 1];
+        const nz = normals[n + 2];
         const vx = (pos[i] - last[i]) / STEP;
         const vy = (pos[i + 1] - last[i + 1]) / STEP;
         const vz = (pos[i + 2] - last[i + 2]) / STEP;
@@ -127,28 +151,71 @@ export function createFlag({ length, below, width, height }) {
       }
     }
     for (let k = 0; k < ITERATIONS; k++) {
-      for (const [a, b, rest, stiffness] of threads) {
-        const i = a * 3;
-        const j = b * 3;
+      for (let t = 0; t < lengths.length; t++) {
+        const i = ends[t * 2];
+        const j = ends[t * 2 + 1];
         const x = pos[j] - pos[i];
         const y = pos[j + 1] - pos[i + 1];
         const z = pos[j + 2] - pos[i + 2];
         const d = Math.sqrt(x * x + y * y + z * z) || 1e-6;
-        const pinnedA = a % COLUMNS === 0;
-        const pinnedB = b % COLUMNS === 0;
-        if (pinnedA && pinnedB) continue;
-        const fix = ((d - rest) / d) * stiffness;
-        const shareA = pinnedA ? 0 : pinnedB ? 1 : 0.5;
-        const shareB = 1 - shareA;
-        pos[i] += x * fix * shareA;
-        pos[i + 1] += y * fix * shareA;
-        pos[i + 2] += z * fix * shareA;
-        pos[j] -= x * fix * shareB;
-        pos[j + 1] -= y * fix * shareB;
-        pos[j + 2] -= z * fix * shareB;
+        const fix = (d - lengths[t]) / d;
+        const a = fix * pulls[t * 2];
+        const b = fix * pulls[t * 2 + 1];
+        pos[i] += x * a;
+        pos[i + 1] += y * a;
+        pos[i + 2] += z * a;
+        pos[j] -= x * b;
+        pos[j + 1] -= y * b;
+        pos[j + 2] -= z * b;
       }
     }
     for (let i = 1; i < pos.length; i += 3) if (pos[i] < floor) pos[i] = floor;
+  };
+
+  // Lay the surface through the net
+  const surface = geo.attributes.position.array;
+  const line = COLUMNS * 3;
+  const fineLine = ACROSS.length * 3;
+  const row = new Float32Array(line);
+  const drape = () => {
+    let out = 0;
+    for (let r = 0; r < ALONG.length; r++) {
+      const [from, a, b, c, d] = ALONG[r];
+      for (let k = 0, i = from * line; k < line; k++, i++) {
+        row[k] = pos[i] * a + pos[i + line] * b + pos[i + line * 2] * c + pos[i + line * 3] * d;
+      }
+      for (let s = 0; s < ACROSS.length; s++) {
+        const [first, e, f, g, h] = ACROSS[s];
+        for (let i = first * 3; i < first * 3 + 3; i++) {
+          surface[out++] = row[i] * e + row[i + 3] * f + row[i + 6] * g + row[i + 9] * h;
+        }
+      }
+    }
+    // It faces away from the line to its neighbours along and across the cloth
+    for (let r = 0; r < ALONG.length; r++) {
+      const above = r > 0 ? -fineLine : 0;
+      const below = r < ALONG.length - 1 ? fineLine : 0;
+      for (let s = 0; s < ACROSS.length; s++) {
+        const i = r * fineLine + s * 3;
+        const left = s > 0 ? i - 3 : i;
+        const right = s < ACROSS.length - 1 ? i + 3 : i;
+        const ux = surface[right] - surface[left];
+        const uy = surface[right + 1] - surface[left + 1];
+        const uz = surface[right + 2] - surface[left + 2];
+        const vx = surface[i + below] - surface[i + above];
+        const vy = surface[i + below + 1] - surface[i + above + 1];
+        const vz = surface[i + below + 2] - surface[i + above + 2];
+        const x = vy * uz - vz * uy;
+        const y = vz * ux - vx * uz;
+        const z = vx * uy - vy * ux;
+        const size = Math.sqrt(x * x + y * y + z * z) || 1;
+        normals[i] = x / size;
+        normals[i + 1] = y / size;
+        normals[i + 2] = z / size;
+      }
+    }
+    geo.attributes.position.needsUpdate = true;
+    geo.attributes.normal.needsUpdate = true;
   };
 
   // `hand`: where the pole is held, `direction`: where it points, `floor`: height of the ground
@@ -169,8 +236,7 @@ export function createFlag({ length, below, width, height }) {
       step(wind, floor);
       rest -= STEP;
     }
-    positions.needsUpdate = true;
-    geo.computeVertexNormals();
+    drape();
     geo.boundingSphere.center.copy(grip).addScaledVector(dir, length - height / 2);
   };
 

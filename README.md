@@ -3,6 +3,8 @@
 A 3D browser car racing game built with **Three.js** and **Vite**.
 
 ## Features
+- **Night-City Menu:** A live 3D cover scene behind the menu, with the race starter and her flag on wet asphalt, the three cars around her and a neon skyline. Garage, circuit, race setup and records each have their own camera move. Works with mouse, keyboard and touch.
+- **Race Display:** Rev counter with speed, gear and nitro ring, live standings, minimap, lap times, and results with your five best times per circuit.
 - **3 Procedural 3D Circuits:** Suncoast GP, Alpine Hairpins, and Neon Harbor with reflective sky environment maps, dynamic shadows, chevron apex signs, tire stacks, fluttering flags, clouds/starfields, palms, mountains, and lit skyscrapers.
 - **3 GT Cars:** GT-R Viper, Apex 911, and Valkyrie V8 with clearcoat paint, steering/spinning wheels, flared arches, rear LED lightbar, multi-spoke rims with red calipers, suspension pitch & roll, and nitro exhaust flames.
 - **Driving Physics & AI:** Arcade-sim drifting (`Space`) that charges **Nitro** (`Shift` / `E` / `N`), launch boost on green, 3 AI opponents (Club / Pro / Ace), spark collisions, and persistent best-time records.
@@ -33,5 +35,6 @@ Deployed at [car-race-by-prabh.vercel.app](https://car-race-by-prabh.vercel.app)
 - **Ferrari 458 Italia** model from [Three.js examples](https://github.com/mrdoob/three.js).
 - **Porsche 911** model from [ASouthernCat/Porsche911-carshow-threejs](https://github.com/ASouthernCat/Porsche911-carshow-threejs).
 - **CarConcept** hypercar model from [KhronosGroup/glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets).
-- HDRIs & PBR textures from [Poly Haven](https://polyhaven.com) (CC0).
+- HDRIs & PBR textures from [Poly Haven](https://polyhaven.com) (CC0). The skyline behind the menu is [Shanghai Bund](https://polyhaven.com/a/shanghai_bund) by Greg Zaal.
+- **Font**: [Saira](https://github.com/Omnibus-Type/Saira) by Omnibus-Type, under the [SIL Open Font License](public/fonts/OFL.txt).
 - **Sound recordings** from [Freesound](https://freesound.org) (all CC0): [Ferrari 360 Spider](https://freesound.org/s/241083/) by PritzProductions, [Lotus Elise](https://freesound.org/s/113205/) by victormalloy, [sports car acceleration](https://freesound.org/s/457560/) by florianreichelt, [anti-lag](https://freesound.org/s/797835/) by modusmogulus, [tire squeal](https://freesound.org/s/71739/) by audible-edge, [handbrake turn](https://freesound.org/s/71741/) by audible-edge, [burnout](https://freesound.org/s/71740/) by audible-edge, [car crash](https://freesound.org/s/237375/) by squareal, [car crash with glass](https://freesound.org/s/592388/) by magnuswaker, [collision](https://freesound.org/s/332058/) by qubodup, [metal crunch](https://freesound.org/s/675475/) by craigsmith, [nitro](https://freesound.org/s/404333/) by strexet, [rumble strip](https://freesound.org/s/62652/) by bsumusictech, [gravel road](https://freesound.org/s/251661/) by OBXJohn, [wind](https://freesound.org/s/361487/) by FunWithSound, [car pass-by](https://freesound.org/s/176215/) by sengjinn, [stadium crowd](https://freesound.org/s/649156/) by tylermyers1992, [crowd cheer](https://freesound.org/s/678545/) by mglennsound.

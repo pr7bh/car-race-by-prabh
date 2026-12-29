@@ -365,7 +365,7 @@ export class SoundEngine {
       this.#loop('nitroLoop', player.boosting ? 0.42 : 0, player.boosting ? 0.25 : 0.12, 0.95 + ratio * 0.2);
       this.#passTraffic(player, traffic, t);
     }
-    this.#loop('crowd', racing ? 0.32 * crowd : 0.3, 0.5);
+    this.#loop('crowd', (racing ? 0.32 : 0.3) * crowd, 0.5);
   }
 
   // Everyday traffic is only heard when it rushes past. The sound starts early enough

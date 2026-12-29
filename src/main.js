@@ -12,8 +12,10 @@ import {
   stepCarPhysics,
 } from './physics.js';
 import { INTRO_TIME } from './marshal.js';
+import { leaderboardRows, Menu, moveFocus } from './menu.js';
 import { buildTrack, TRACK_DEFS } from './tracks.js';
 import { LITE, VehicleGlow } from './scenery.js';
+import { Showroom } from './showroom.js';
 import { createSkyEnvironment, sceneTime } from './sky.js';
 import { createEnvTexture } from './textures.js';
 import { resolveTrafficInteractions, spawnTraffic, stepTraffic } from './traffic.js';
@@ -23,7 +25,8 @@ const BOARD_KEY = 'apex_gt_leaderboard_v1';
 const DIFF_MULT = { easy: 0.84, normal: 0.96, hard: 1.06 };
 const COUNTDOWN = 3.2;
 const CAM_MODES = ['chase', 'far', 'hood'];
-const REPLAY_CAMS = ['HELI CAM', 'LOW WHEEL', 'CHASE CAM', 'APEX TV'];
+const SHOWROOM_RATIO = 1.5; // canvas pixels per screen pixel behind the menu
+const REPLAY_CAMS = ['Helicopter', 'Low wheel', 'Chase', 'Trackside'];
 
 // Load/Save best race times & Top-5 leaderboard
 function loadRecords() {
@@ -108,13 +111,16 @@ class RacingGame {
     this.camPos = new THREE.Vector3();
     this.camLook = new THREE.Vector3();
     this.menuOrbitAngle = 0;
+    this.showroom = null; // the scene behind the menu
+    this.revTime = 0; // engine of the car picked in the garage
+    this.booted = false;
+    this.switching = false; // on the way into a race or back to the menu
 
     // Input state
     this.keys = {};
     this.touch = { left: false, right: false, gas: false, brake: false, drift: false, boost: false };
 
     // DOM overlays
-    this.menuOverlay = document.getElementById('menu-overlay');
     this.hudEl = document.getElementById('hud');
     this.countdownEl = document.getElementById('countdown-overlay');
     this.countdownText = document.getElementById('countdown-text');
@@ -132,47 +138,46 @@ class RacingGame {
     const fill = document.getElementById('loading-fill');
     const pctEl = document.getElementById('loading-pct');
     const statusEl = document.getElementById('loading-status');
-    const detailEl = document.getElementById('loading-detail');
     const tipEl = document.getElementById('loading-tip');
 
     const tips = [
-      'TIP: Hold Space while turning to charge Mini / Super / Ultra Turbo',
-      'TIP: Hold Throttle on green light for a Launch Boost!',
-      'TIP: Weave closely past traffic above 135 km/h for Near-Miss +150',
-      'TIP: Try Rainy Tokyo Highway for wet expressway drifting',
-      'TIP: Finish 1st to unlock confetti, fireworks & the victory replay',
+      'Hold the throttle when the light turns green for a launch boost',
+      `Hold ${LITE ? 'Drift' : 'Space'} in a corner to drift and charge a turbo`,
+      'Pass traffic closely above 135 km/h to earn points',
+      'The road in Rainy Tokyo is wet, so it slides more',
+      'Rev on the grid and the race starter reacts',
     ];
-    let tipIdx = 0;
+    let tipIdx = 0; // the first one is in the page already
     const tipTimer = setInterval(() => {
       tipIdx = (tipIdx + 1) % tips.length;
-      if (tipEl) tipEl.textContent = tips[tipIdx];
+      tipEl.textContent = tips[tipIdx];
     }, 2200);
 
-    const setProgress = (pct, label, detail) => {
+    const setProgress = (pct, label) => {
       if (fill) fill.style.width = `${pct}%`;
       if (pctEl) pctEl.textContent = `${pct}%`;
       if (statusEl && label) statusEl.textContent = label;
-      if (detailEl && detail) detailEl.textContent = detail;
     };
 
     try {
-      await preloadAllGameAssets(({ pct, label, detail }) => {
-        setProgress(pct, label, detail);
-      });
+      await preloadAllGameAssets(({ pct, label }) => setProgress(pct, label));
+      this.showroom = new Showroom(this.renderer, this.pmrem);
+      this.showroom.resize(window.innerWidth, window.innerHeight);
 
       this.loadTrackAndCars(true);
       this.upgradeRacersToGLB();
 
       // Pre-compile WebGL shaders before revealing the scene so first drive never stutters!
-      setProgress(97, 'WARMING UP GPU SHADERS...', 'Preparing smooth 60 FPS pipeline');
+      setProgress(97, 'Warming up');
       await new Promise((r) => setTimeout(r, 30));
       await this.warmUp();
+      await this.warmUpShowroom();
 
-      setProgress(100, 'READY TO RACE!', 'All assets loaded');
+      setProgress(100, 'Ready');
     } catch (err) {
       console.warn('Boot warning (continuing gracefully):', err);
       this.loadTrackAndCars(true);
-      setProgress(100, 'READY TO RACE!', 'Launching circuit');
+      setProgress(100, 'Ready');
     } finally {
       clearInterval(tipTimer);
       this.lastFrame = performance.now();
@@ -180,6 +185,8 @@ class RacingGame {
       requestAnimationFrame(this.loop);
       setTimeout(() => {
         if (screen) screen.classList.add('done');
+        this.booted = true;
+        this.menu.focus();
         this.audio.preload();
       }, 260);
     }
@@ -200,27 +207,6 @@ class RacingGame {
       this.scene.add(newMesh.root);
       r.mesh = newMesh;
     });
-  }
-
-  renderLeaderboardInto(elId, key) {
-    const el = document.getElementById(elId);
-    if (!el) return;
-    const entries = this.leaderboard[key] || [];
-    if (!entries.length) {
-      el.innerHTML = '<div class="lb-empty">No times recorded yet — set the first record!</div>';
-      return;
-    }
-    el.innerHTML = entries
-      .map((e, i) => `
-        <div class="res-row ${i === 0 ? 'player' : ''}">
-          <div class="res-left">
-            <span>${ordinal(i + 1)}</span>
-            <span>${e.car}</span>
-            <span style="color:var(--muted);font-size:11px">• ${e.topSpeed} km/h</span>
-          </div>
-          <span class="res-time">${formatTime(e.time)}</span>
-        </div>`)
-      .join('');
   }
 
   startReplay() {
@@ -311,7 +297,7 @@ class RacingGame {
     this.showLoadingChip();
     try {
       await this.renderer.compileAsync(this.scene, this.camera);
-      this.drawEverythingOnce();
+      this.drawEverythingOnce(this.scene, () => this.renderScene());
     } catch (err) {
       console.warn('Shader warm-up skipped:', err);
     }
@@ -320,8 +306,17 @@ class RacingGame {
     this.hideLoadingChip();
   }
 
+  // The same for the scene behind the menu
+  async warmUpShowroom() {
+    const { showroom } = this;
+    await showroom.ready;
+    showroom.update(1 / 60);
+    await this.renderer.compileAsync(showroom.scene, showroom.camera);
+    this.drawEverythingOnce(showroom.scene, () => showroom.render());
+  }
+
   showLoadingChip() {
-    document.getElementById('track-loading-text').textContent = `LOADING ${TRACK_DEFS[this.selectedTrackIdx].name.toUpperCase()}...`;
+    document.getElementById('track-loading-text').textContent = `Loading ${TRACK_DEFS[this.selectedTrackIdx].name}`;
     document.getElementById('track-loading-chip').classList.remove('hidden');
   }
 
@@ -329,10 +324,10 @@ class RacingGame {
     document.getElementById('track-loading-chip').classList.add('hidden');
   }
 
-  drawEverythingOnce() {
+  drawEverythingOnce(scene, render) {
     const culled = [];
     const hidden = [];
-    this.scene.traverse((obj) => {
+    scene.traverse((obj) => {
       if (!obj.visible) {
         hidden.push(obj);
         obj.visible = true;
@@ -343,7 +338,7 @@ class RacingGame {
       }
     });
     this.renderer.shadowMap.needsUpdate = true;
-    this.renderScene();
+    render();
     hidden.forEach((obj) => { obj.visible = false; });
     culled.forEach((obj) => { obj.frustumCulled = true; });
     this.renderer.shadowMap.needsUpdate = true;
@@ -354,91 +349,89 @@ class RacingGame {
     this.renderer.render(this.scene, this.camera);
   }
 
-  recordKey() {
-    return `${TRACK_DEFS[this.selectedTrackIdx].id}_${this.totalLaps}`;
+  recordKey(track = this.selectedTrackIdx, laps = this.totalLaps) {
+    return `${TRACK_DEFS[track].id}_${laps}`;
   }
 
-  updateMenuBestTime() {
-    const rec = this.records[this.recordKey()];
-    document.getElementById('menu-best-time').textContent = `BEST: ${formatTime(rec)}`;
+  updateMenu() {
+    this.menu.update({
+      track: this.selectedTrackIdx,
+      car: this.selectedCarIdx,
+      laps: this.totalLaps,
+      difficulty: this.difficulty,
+      traffic: this.trafficMode,
+    });
   }
 
   buildMenuUI() {
-    const trackSel = document.getElementById('track-selector');
-    trackSel.innerHTML = TRACK_DEFS.map((t, i) => `
-      <button class="sel-card ${i === this.selectedTrackIdx ? 'active' : ''}" data-idx="${i}">
-        <div class="sel-swatch" style="background:${t.accent}"></div>
-        <div class="sel-name">${t.name}</div>
-        <div class="sel-meta">${t.tag} • ${t.lengthLabel}</div>
-      </button>
-    `).join('');
-
-    trackSel.querySelectorAll('.sel-card').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.audio.unlock();
-        this.selectedTrackIdx = Number(btn.dataset.idx);
-        trackSel.querySelectorAll('.sel-card').forEach((b, i) => b.classList.toggle('active', i === this.selectedTrackIdx));
-        this.updateMenuBestTime();
-        this.showLoadingChip();
-        // Two frames, so the loading chip is painted before the track build blocks the page
-        requestAnimationFrame(() => requestAnimationFrame(async () => {
-          if (this.state !== 'menu' || this.warmingUp) return;
-          await this.prepareScene(true);
-          this.hideLoadingChip();
-        }));
-      });
+    const choice = (apply) => (value) => {
+      this.audio.unlock();
+      apply(value);
+      this.updateMenu();
+    };
+    this.menu = new Menu({
+      tracks: TRACK_DEFS,
+      cars: CAR_SPECS,
+      pick: {
+        track: choice((i) => this.pickTrack(i)),
+        car: choice((i) => this.pickCar(i)),
+        laps: choice((n) => { this.totalLaps = n; }),
+        difficulty: choice((level) => { this.difficulty = level; }),
+        traffic: choice((mode) => {
+          this.trafficMode = mode;
+          this.respawnTraffic();
+        }),
+      },
+      race: () => this.startRace(true),
+      opened: (screen) => {
+        this.showroom?.show(screen === 'garage' ? 'garage' : screen === 'home' ? 'home' : 'setup');
+        if (screen !== 'garage' && this.revTime > 0) {
+          this.revTime = 0;
+          this.audio.silence(0.35);
+        }
+        this.shadowAnchor = null; // the shadow map is shared by both scenes
+        this.resolution.limit(screen === 'circuit' ? Infinity : SHOWROOM_RATIO);
+        this.resolution.reset();
+      },
+      toggleSound: () => this.toggleMute(),
+      bestTime: (track, laps) => this.records[this.recordKey(track, laps)],
+      board: (track, laps) => this.leaderboard[this.recordKey(track, laps)] || [],
     });
+    this.updateMenu();
+    this.menu.open('home');
+  }
 
-    const carSel = document.getElementById('car-selector');
-    carSel.innerHTML = CAR_SPECS.map((c, i) => {
-      const hex = `#${c.color.toString(16).padStart(6, '0')}`;
-      return `
-        <button class="sel-card ${i === this.selectedCarIdx ? 'active' : ''}" data-idx="${i}">
-          <div class="sel-swatch" style="background:${hex}"></div>
-          <div class="sel-name">${c.name}</div>
-          <div class="sel-meta">${c.role}</div>
-          <div class="stat-mini">
-            <div class="stat-mini-row"><span>SPD</span><div class="stat-mini-bar"><div style="width:${c.stats.spd}%;background:${hex}"></div></div></div>
-            <div class="stat-mini-row"><span>ACC</span><div class="stat-mini-bar"><div style="width:${c.stats.acc}%;background:${hex}"></div></div></div>
-            <div class="stat-mini-row"><span>GRP</span><div class="stat-mini-bar"><div style="width:${c.stats.grp}%;background:${hex}"></div></div></div>
-          </div>
-        </button>
-      `;
-    }).join('');
+  pickCar(index) {
+    this.selectedCarIdx = index;
+    this.showroom?.select(index);
+    this.revTime = 1.9;
+    if (this.state === 'menu' && !this.warmingUp && !this.switching) this.loadTrackAndCars(true);
+  }
 
-    carSel.querySelectorAll('.sel-card').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.audio.unlock();
-        this.selectedCarIdx = Number(btn.dataset.idx);
-        carSel.querySelectorAll('.sel-card').forEach((b, i) => b.classList.toggle('active', i === this.selectedCarIdx));
-        if (this.state === 'menu' && !this.warmingUp && !this.startingRace) this.loadTrackAndCars(true);
-      });
-    });
+  pickTrack(index) {
+    if (index === this.selectedTrackIdx) return;
+    this.selectedTrackIdx = index;
+    this.showLoadingChip();
+    // Two frames, so the loading chip is painted before the track build blocks the page
+    requestAnimationFrame(() => requestAnimationFrame(async () => {
+      if (this.state !== 'menu' || this.warmingUp) return;
+      await this.prepareScene(true);
+      this.hideLoadingChip();
+    }));
+  }
 
-    document.querySelectorAll('#lap-selector .pill').forEach((pill) => {
-      pill.addEventListener('click', () => {
-        this.totalLaps = Number(pill.dataset.laps);
-        document.querySelectorAll('#lap-selector .pill').forEach((p) => p.classList.toggle('active', p === pill));
-        this.updateMenuBestTime();
-      });
-    });
-
-    document.querySelectorAll('#diff-selector .pill').forEach((pill) => {
-      pill.addEventListener('click', () => {
-        this.difficulty = pill.dataset.diff;
-        document.querySelectorAll('#diff-selector .pill').forEach((p) => p.classList.toggle('active', p === pill));
-      });
-    });
-
-    document.querySelectorAll('#traffic-selector .pill').forEach((pill) => {
-      pill.addEventListener('click', () => {
-        this.trafficMode = pill.dataset.traffic;
-        document.querySelectorAll('#traffic-selector .pill').forEach((p) => p.classList.toggle('active', p === pill));
-        if (this.state === 'menu') this.respawnTraffic();
-      });
-    });
-
-    this.updateMenuBestTime();
+  // Leaning bands sweep over the screen, `change` happens behind them
+  async wipe(change) {
+    const bands = document.getElementById('wipe');
+    const pause = (ms) => new Promise((done) => setTimeout(done, this.reducedMotion ? 0 : ms));
+    clearTimeout(this.wipeTimer);
+    bands.className = 'wipe';
+    bands.getBoundingClientRect(); // start from the left again
+    bands.classList.add('in');
+    await pause(420);
+    await change();
+    bands.classList.replace('in', 'out');
+    this.wipeTimer = setTimeout(() => { bands.className = 'wipe'; }, 480);
   }
 
   bindEvents() {
@@ -448,6 +441,7 @@ class RacingGame {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
+      this.showroom?.resize(w, h);
       if (this.track && !this.warmingUp) this.renderScene(); // resizing clears the canvas
     });
 
@@ -457,10 +451,22 @@ class RacingGame {
     window.addEventListener('touchend', unlockOnce, { passive: true });
     window.addEventListener('keydown', unlockOnce, { passive: true });
 
+    window.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'mouse' || !this.showroom) return;
+      this.showroom.pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+      this.showroom.pointer.y = (e.clientY / window.innerHeight) * 2 - 1;
+    }, { passive: true });
+
     window.addEventListener('keydown', (e) => {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
-        e.preventDefault();
+      if (this.state === 'menu') {
+        if (this.menu.visible && this.menu.key(e.code)) e.preventDefault();
+        else if (e.code === 'KeyM') this.toggleMute();
+        return;
       }
+      if (this.state === 'paused' && e.code.startsWith('Arrow')) moveFocus(this.pauseOverlay, e.code);
+      // Space and Enter still press the buttons of the pause menu and the results
+      const driving = this.state === 'racing' || this.state === 'countdown';
+      if (e.code.startsWith('Arrow') || (e.code === 'Space' && driving)) e.preventDefault();
       this.keys[e.code] = true;
       if (e.code === 'Enter' || e.code === 'Space') this.skipIntro();
 
@@ -483,34 +489,25 @@ class RacingGame {
     this.canvas.addEventListener('pointerdown', () => this.skipIntro());
 
     // Buttons
-    document.getElementById('start-btn').addEventListener('click', () => this.startRace(true));
     document.getElementById('btn-cam').addEventListener('click', () => this.cycleCamera());
     document.getElementById('btn-mute').addEventListener('click', () => this.toggleMute());
     document.getElementById('btn-pause').addEventListener('click', () => {
       if (this.state === 'racing') this.pauseRace();
     });
+    // A button keeps the focus after a click, and Space is for drifting
+    this.hudEl.addEventListener('click', () => document.activeElement?.blur());
     document.getElementById('btn-resume').addEventListener('click', () => this.resumeRace());
     document.getElementById('btn-restart').addEventListener('click', () => this.startRace());
     document.getElementById('btn-quit').addEventListener('click', () => this.returnToMenu());
     document.getElementById('btn-retry').addEventListener('click', () => this.startRace());
     document.getElementById('btn-next-track').addEventListener('click', () => {
       this.selectedTrackIdx = (this.selectedTrackIdx + 1) % TRACK_DEFS.length;
-      document.querySelectorAll('#track-selector .sel-card').forEach((b, i) => b.classList.toggle('active', i === this.selectedTrackIdx));
-      this.updateMenuBestTime();
+      this.updateMenu();
       this.startRace(true);
     });
     document.getElementById('btn-menu').addEventListener('click', () => this.returnToMenu());
     document.getElementById('btn-replay').addEventListener('click', () => this.startReplay());
     document.getElementById('btn-exit-replay').addEventListener('click', () => this.exitReplay());
-    document.getElementById('btn-open-board').addEventListener('click', () => {
-      const def = TRACK_DEFS[this.selectedTrackIdx];
-      document.getElementById('board-track-label').textContent = `${def.name.toUpperCase()} • ${this.totalLaps} LAPS`;
-      this.renderLeaderboardInto('menu-leaderboard', this.recordKey());
-      document.getElementById('board-overlay').classList.remove('hidden');
-    });
-    document.getElementById('btn-close-board').addEventListener('click', () => {
-      document.getElementById('board-overlay').classList.add('hidden');
-    });
 
     // Bulletproof mobile anti-zoom & pull-to-refresh guards (iOS Safari + Android Chrome)
     let lastTapTime = 0;
@@ -525,7 +522,7 @@ class RacingGame {
     }, { passive: false });
     document.addEventListener('touchend', (e) => {
       const now = performance.now();
-      const insideOverlay = e.target.closest('.overlay');
+      const insideOverlay = e.target.closest('.overlay, .menu, .icon-btn');
       if (!insideOverlay && (now - lastTapTime) < 320) {
         e.preventDefault();
       }
@@ -575,8 +572,7 @@ class RacingGame {
 
   cycleCamera() {
     this.camModeIdx = (this.camModeIdx + 1) % CAM_MODES.length;
-    const label = CAM_MODES[this.camModeIdx].toUpperCase();
-    document.getElementById('btn-cam').textContent = label === 'CHASE' ? 'CAM' : label;
+    document.getElementById('btn-cam').textContent = ['Cam', 'Far', 'Hood'][this.camModeIdx];
   }
 
   toggleMute() {
@@ -584,7 +580,8 @@ class RacingGame {
     const muted = this.audio.toggleMute();
     const btn = document.getElementById('btn-mute');
     btn.classList.toggle('muted', muted);
-    btn.textContent = muted ? 'OFF' : 'SFX';
+    btn.textContent = muted ? 'Muted' : 'Sound';
+    this.menu.setSound(!muted);
   }
 
   clearTraffic() {
@@ -701,13 +698,27 @@ class RacingGame {
     if (this.state === 'countdown') this.countdownTimer = Math.min(this.countdownTimer, COUNTDOWN);
   }
 
+  // `intro`: coming from the menu or on to the next circuit, with a scene change and her walk onto the grid
   async startRace(intro = false) {
     this.audio.unlock();
-    if (this.startingRace) return;
-    this.startingRace = true;
+    if (this.switching || !this.booted) return;
+    this.switching = true;
+    this.revTime = 0;
+    if (!intro) {
+      await this.enterGrid(false);
+    } else {
+      if (this.state === 'menu') this.showroom?.act('launch');
+      await this.wipe(() => this.enterGrid(true));
+    }
+    this.switching = false;
+  }
+
+  async enterGrid(intro) {
     while (this.warmingUp) await new Promise((r) => setTimeout(r, 30)); // track still being prepared
+    this.resolution.limit(Infinity);
     await this.prepareScene(false);
-    this.startingRace = false;
+    this.hideLoadingChip();
+    this.audio.silence();
 
     this.raceTime = 0;
     this.replayFrames = [];
@@ -719,7 +730,8 @@ class RacingGame {
     this.state = 'countdown';
     document.getElementById('replay-overlay').classList.add('hidden');
 
-    this.menuOverlay.classList.add('hidden');
+    this.menu.hide();
+    this.showroom?.act(null);
     this.pauseOverlay.classList.add('hidden');
     this.finishOverlay.classList.add('hidden');
     this.hudEl.classList.remove('hidden');
@@ -734,26 +746,38 @@ class RacingGame {
   pauseRace() {
     this.state = 'paused';
     this.pauseOverlay.classList.remove('hidden');
+    document.getElementById('btn-resume').focus({ preventScroll: true });
     this.audio.silence();
   }
 
   resumeRace() {
     this.state = 'racing';
+    document.activeElement?.blur();
     this.pauseOverlay.classList.add('hidden');
     this.lastFrame = performance.now();
   }
 
-  returnToMenu() {
-    this.state = 'menu';
-    this.pauseOverlay.classList.add('hidden');
-    this.finishOverlay.classList.add('hidden');
-    this.hudEl.classList.add('hidden');
-    this.countdownEl.classList.add('hidden');
-    document.getElementById('speed-lines').classList.remove('active');
-    this.menuOverlay.classList.remove('hidden');
+  async returnToMenu() {
+    if (this.switching) return;
+    this.switching = true;
+    const won = this.celebrating;
     this.audio.silence();
-    this.updateMenuBestTime();
-    this.loadTrackAndCars(true);
+    await this.wipe(() => {
+      this.state = 'menu';
+      this.celebrating = false;
+      this.pauseOverlay.classList.add('hidden');
+      this.finishOverlay.classList.add('hidden');
+      this.hudEl.classList.add('hidden');
+      this.countdownEl.classList.add('hidden');
+      document.getElementById('speed-lines').classList.remove('active');
+      this.updateMenu();
+      this.menu.screen = 'home';
+      this.menu.open('home');
+      this.showroom?.cut();
+      if (won) this.showroom?.act('cheer');
+      this.loadTrackAndCars(true);
+    });
+    this.switching = false;
   }
 
   respawnPlayerOnTrack() {
@@ -766,7 +790,7 @@ class RacingGame {
     this.player.speed = 0;
     this.player.forwardSpeed = 0;
     this.player.wrongWay = false;
-    this.hud.showBanner('BACK ON TRACK', 'default', 900);
+    this.hud.showBanner('Back on track', 'default', 900);
   }
 
   setGantryLights(mode, litCount = 0) {
@@ -837,9 +861,7 @@ class RacingGame {
     list.sort((a, b) => a.time - b.time);
     this.leaderboard[key] = list.slice(0, 5);
     saveLeaderboard(this.leaderboard);
-    const lbWrap = document.getElementById('res-leaderboard-wrap');
-    lbWrap.classList.remove('hidden');
-    this.renderLeaderboardInto('res-leaderboard', key);
+    document.getElementById('res-leaderboard').innerHTML = leaderboardRows(this.leaderboard[key]);
     document.getElementById('btn-replay').classList.toggle('hidden', this.replayFrames.length < 4);
 
     const isWin = this.player.rank === 1;
@@ -849,13 +871,12 @@ class RacingGame {
 
     const card = document.getElementById('results-card');
     card.classList.toggle('champion', isWin);
-    document.getElementById('champion-trophy').classList.toggle('hidden', !isWin);
-
-    document.getElementById('finish-track-label').textContent = this.track.def.name.toUpperCase();
-    document.getElementById('finish-headline').textContent = isWin ? 'VICTORY! 1ST PLACE' : `${ordinal(this.player.rank)} PLACE`;
+    document.getElementById('finish-track-label').textContent = `${this.track.def.name}, ${this.totalLaps} ${this.totalLaps === 1 ? 'lap' : 'laps'}`;
+    document.getElementById('finish-headline').textContent = ordinal(this.player.rank);
+    document.getElementById('finish-title').textContent = ['Victory', 'So close', 'On the podium', 'Race finished'][Math.min(3, this.player.rank - 1)];
     document.getElementById('res-total').textContent = formatTime(totalTime);
     document.getElementById('res-best').textContent = formatTime(this.player.bestLap || totalTime / this.totalLaps);
-    document.getElementById('res-speed').textContent = `${this.player.topSpeedReached} KM/H`;
+    document.getElementById('res-speed').textContent = `${this.player.topSpeedReached} km/h`;
     document.getElementById('res-drift').textContent = this.player.driftScore.toLocaleString();
     document.getElementById('new-record-badge').classList.toggle('hidden', !isRecord);
 
@@ -883,17 +904,16 @@ class RacingGame {
       const hex = `#${r.color.toString(16).padStart(6, '0')}`;
       return `
         <div class="res-row ${r.isPlayer ? 'player' : ''}">
-          <div class="res-left">
-            <span>${ordinal(r.rank)}</span>
-            <span class="st-dot" style="background:${hex}"></span>
-            <span>${r.name}</span>
-          </div>
+          <b>${ordinal(r.rank)}</b>
+          <i class="st-dot" style="background:${hex}"></i>
+          <span>${r.name}</span>
           <span class="res-time">${tLabel}</span>
         </div>`;
     }).join('');
 
     this.hudEl.classList.add('hidden');
     this.finishOverlay.classList.remove('hidden');
+    this.finishOverlay.scrollTop = 0;
   }
 
   updateCamera(dt) {
@@ -1006,6 +1026,25 @@ class RacingGame {
     this.audio.update(dt, cue);
   }
 
+  // The engine of the car just picked in the garage: one long rev, then back to idle
+  updateGarageSound(dt) {
+    if (this.revTime <= 0) return;
+    this.revTime -= dt;
+    if (this.revTime <= 0) {
+      this.audio.silence(0.35);
+      return;
+    }
+    const cue = this.soundCue;
+    cue.racing = false;
+    cue.player = this.player;
+    cue.throttle = this.revTime > 1 ? 1 : 0;
+    cue.racers = [this.player];
+    cue.traffic = [];
+    cue.camera = this.showroom.camera;
+    cue.crowd = 0;
+    this.audio.update(dt, cue);
+  }
+
   onPlayerImpact(strength, isHeavy = false, label = '') {
     this.camShake = Math.max(this.camShake, strength * (isHeavy ? 1.45 : 0.9));
     this.audio.playImpact(strength, isHeavy);
@@ -1013,7 +1052,7 @@ class RacingGame {
     if (isHeavy) {
       // Crisp micro hit-stop punch for real visceral crash feel!
       this.hitStopTimer = 0.055;
-      this.hud.showBanner(label ? `CRASH! ${label.toUpperCase()}` : 'CRASHED!', 'default', 950);
+      this.hud.showBanner(label ? `Crash! ${label}` : 'Crash!', 'default', 950);
     }
   }
 
@@ -1074,6 +1113,7 @@ class RacingGame {
       cue.revving = this.state === 'countdown' && this.readPlayerControls().throttle > 0;
       cue.player = this.player;
       cue.cars = this.racers;
+      cue.eye = this.camera.position;
       this.track.marshal.update(dt, cue);
     }
     if (this.track && this.player) {
@@ -1128,6 +1168,13 @@ class RacingGame {
     // Gently smooth delta-time spikes so occasional GC frames never yank the car or camera
     this.smoothDt = this.smoothDt * 0.78 + rawDt * 0.22;
     const dt = this.smoothDt;
+    // Behind the menu: the showroom, or the chosen circuit while picking one
+    if (this.state === 'menu' && this.menu.screen !== 'circuit' && this.showroom) {
+      this.updateGarageSound(dt);
+      this.showroom.update(dt);
+      this.showroom.render();
+      return;
+    }
     this.updateTrackAtmosphere(now, dt);
     this.updateTrafficDetail();
 
@@ -1170,7 +1217,7 @@ class RacingGame {
           if (pc.throttle > 0) {
             this.player.boostTimer = 0.85;
             this.player.nitro = Math.min(100, this.player.nitro + 12);
-            this.hud.showBanner('PERFECT LAUNCH!', 'boost', 1300);
+            this.hud.showBanner('Perfect launch!', 'boost', 1300);
             this.audio.playLaunch();
           }
           document.getElementById('countdown-hint').style.opacity = '0';
@@ -1215,14 +1262,14 @@ class RacingGame {
         );
 
         if (r.isPlayer && r.lastMiniTurbo) {
-          const labels = { 1: 'MINI TURBO!', 2: 'SUPER TURBO!', 3: 'ULTRA TURBO!' };
+          const labels = { 1: 'Mini turbo!', 2: 'Super turbo!', 3: 'Ultra turbo!' };
           this.hud.showBanner(labels[r.lastMiniTurbo], 'boost', 950);
           this.audio.playBoostKick();
         }
         if (r.isPlayer && crossedLap) {
           const isFinal = r.lap === this.totalLaps;
           this.audio.playLapChime(isFinal);
-          this.hud.showBanner(isFinal ? 'FINAL LAP!' : `LAP ${r.lap}/${this.totalLaps}`, 'default', 1800);
+          this.hud.showBanner(isFinal ? 'Final lap!' : `Lap ${r.lap}/${this.totalLaps}`, 'default', 1800);
         }
         if (r.isPlayer && justFinished) {
           playerJustFinished = true;
@@ -1237,9 +1284,7 @@ class RacingGame {
           this.traffic,
           this.effects,
           (s, isHeavy, label) => this.onPlayerImpact(s, isHeavy, label),
-          (label) => {
-            this.hud.showBanner(`NEAR MISS · ${label.toUpperCase()} +150`, 'boost', 700);
-          }
+          () => this.hud.showBanner('Near miss! +150', 'boost', 700)
         );
       }
       this.updateRankings();

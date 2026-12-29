@@ -33,7 +33,8 @@ export class MinimapRenderer {
       if (s.point.z < minZ) minZ = s.point.z;
       if (s.point.z > maxZ) maxZ = s.point.z;
     }
-    const pad = 18;
+    this.unit = this.canvas.width / 170; // drawn at twice its size, for sharp lines
+    const pad = 18 * this.unit;
     const w = this.canvas.width - pad * 2;
     const h = this.canvas.height - pad * 2;
     const spanX = Math.max(1, maxX - minX);
@@ -60,19 +61,19 @@ export class MinimapRenderer {
     }
     ctx.closePath();
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-    ctx.lineWidth = 8;
+    ctx.strokeStyle = 'rgba(6,7,13,0.6)';
+    ctx.lineWidth = 8 * this.unit;
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,255,255,0.72)';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#f3f5fa';
+    ctx.lineWidth = 3 * this.unit;
     ctx.stroke();
 
     // Start line tick
     const s0 = this.samples[0];
     const [sx, sy] = this.toCanvas(s0.point.x, s0.point.z);
-    ctx.fillStyle = '#ff3b30';
+    ctx.fillStyle = '#ff2b20';
     ctx.beginPath();
-    ctx.arc(sx, sy, 3.5, 0, Math.PI * 2);
+    ctx.arc(sx, sy, 3.5 * this.unit, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -92,7 +93,7 @@ export class MinimapRenderer {
     for (const v of traffic) {
       const [vx, vy] = this.toCanvas(v.pos.x, v.pos.z);
       ctx.beginPath();
-      ctx.arc(vx, vy, 2.2, 0, Math.PI * 2);
+      ctx.arc(vx, vy, 2.2 * this.unit, 0, Math.PI * 2);
       ctx.fillStyle = v.dirSign < 0 ? 'rgba(255,184,0,0.85)' : 'rgba(215,224,238,0.68)';
       ctx.fill();
     }
@@ -102,15 +103,96 @@ export class MinimapRenderer {
     for (const r of ordered) {
       const [rx, ry] = this.toCanvas(r.pos.x, r.pos.z);
       ctx.beginPath();
-      ctx.arc(rx, ry, r.isPlayer ? 5.2 : 3.8, 0, Math.PI * 2);
-      ctx.fillStyle = r.isPlayer ? '#ff3b30' : `#${r.color.toString(16).padStart(6, '0')}`;
+      ctx.arc(rx, ry, (r.isPlayer ? 5.2 : 3.8) * this.unit, 0, Math.PI * 2);
+      ctx.fillStyle = r.isPlayer ? '#ff2b20' : `#${r.color.toString(16).padStart(6, '0')}`;
       ctx.fill();
       if (r.isPlayer) {
         ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2 * this.unit;
         ctx.stroke();
       }
     }
+  }
+}
+
+// Rev counter with the nitro level as an outer ring. The dial itself is drawn once, then only the
+// needle and the two rings change.
+const DIAL_FROM = Math.PI * 0.72;
+const DIAL_SWEEP = Math.PI * 1.28;
+const RED_FROM = 7 / 8;
+
+class Dial {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.drawn = 0;
+    this.face = document.createElement('canvas');
+    this.face.width = this.face.height = canvas.width;
+    this.#drawFace();
+    // Once more with the right letters
+    document.fonts?.load('italic 700 30px Saira').then(() => { this.#drawFace(); this.last = null; }).catch(() => {});
+  }
+
+  #arc(ctx, radius, from, to, width, color) {
+    ctx.beginPath();
+    ctx.arc(this.middle, this.middle, radius, DIAL_FROM + DIAL_SWEEP * from, DIAL_FROM + DIAL_SWEEP * to);
+    ctx.lineWidth = width;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+
+  #drawFace() {
+    const size = this.canvas.width;
+    const c = (this.middle = size / 2);
+    const ctx = this.face.getContext('2d');
+    ctx.clearRect(0, 0, size, size);
+    const shade = ctx.createRadialGradient(c, c, 0, c, c, c);
+    shade.addColorStop(0, 'rgba(6,7,13,0.72)');
+    shade.addColorStop(0.82, 'rgba(6,7,13,0.58)');
+    shade.addColorStop(1, 'rgba(6,7,13,0)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, size, size);
+    this.#arc(ctx, 212, 0, 1, 12, 'rgba(243,245,250,0.16)');
+    this.#arc(ctx, 186, 0, RED_FROM, 20, 'rgba(243,245,250,0.16)');
+    this.#arc(ctx, 186, RED_FROM, 1, 20, 'rgba(255,43,32,0.55)');
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'italic 700 30px Saira, sans-serif';
+    for (let i = 0; i <= 40; i++) {
+      const a = DIAL_FROM + (DIAL_SWEEP * i) / 40;
+      const major = i % 5 === 0;
+      const x = Math.cos(a);
+      const y = Math.sin(a);
+      ctx.beginPath();
+      ctx.moveTo(c + x * 172, c + y * 172);
+      ctx.lineTo(c + x * (major ? 152 : 163), c + y * (major ? 152 : 163));
+      ctx.lineWidth = major ? 5 : 2.5;
+      ctx.strokeStyle = ctx.fillStyle = i >= RED_FROM * 40 ? '#ff5a50' : '#f3f5fa';
+      ctx.stroke();
+      if (major) ctx.fillText(String(i / 5), c + x * 128, c + y * 128);
+    }
+  }
+
+  // `rpm`, `nitro`: 0..1
+  draw(rpm, nitro, boosting) {
+    const key = `${Math.round(rpm * 300)}|${Math.round(nitro * 200)}|${boosting}`;
+    const now = performance.now();
+    if (key === this.last || now - this.drawn < 14) return; // 60 times a second is plenty
+    this.last = key;
+    this.drawn = now;
+    const { ctx, middle: c } = this;
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.drawImage(this.face, 0, 0);
+    if (nitro > 0.004) this.#arc(ctx, 212, 0, nitro, 12, boosting ? '#c9f1ff' : '#1fc4ff');
+    this.#arc(ctx, 186, 0, Math.min(rpm, RED_FROM), 20, '#f3f5fa');
+    if (rpm > RED_FROM) this.#arc(ctx, 186, RED_FROM, Math.min(1, rpm), 20, '#ff2b20');
+    const a = DIAL_FROM + DIAL_SWEEP * Math.min(1.01, rpm);
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * 82, c + Math.sin(a) * 82);
+    ctx.lineTo(c + Math.cos(a) * 200, c + Math.sin(a) * 200);
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = '#ff2b20';
+    ctx.stroke();
   }
 }
 
@@ -125,9 +207,7 @@ export class HudController {
     this.elBestLap = document.getElementById('hud-best-lap');
     this.elSpeed = document.getElementById('hud-speed');
     this.elGear = document.getElementById('hud-gear');
-    this.elRpm = document.getElementById('hud-rpm-fill');
-    this.elNitroFill = document.getElementById('hud-nitro-fill');
-    this.elNitroPct = document.getElementById('hud-nitro-pct');
+    this.dial = new Dial(document.getElementById('hud-dial'));
     this.elDriftPill = document.getElementById('drift-pill');
     this.elDriftPts = document.getElementById('drift-pts');
     this.elWrongWay = document.getElementById('wrong-way');
@@ -151,7 +231,7 @@ export class HudController {
   }
 
   setTrack(track, totalLaps, totalRacers) {
-    this.elTrackName.textContent = track.def.name.toUpperCase();
+    this.elTrackName.textContent = track.def.name;
     this.elLaps.textContent = `/${totalLaps}`;
     this.elTotal.textContent = `/${totalRacers}`;
     this.minimap.setTrack(track);
@@ -189,18 +269,7 @@ export class HudController {
 
     this._setText('speed', this.elSpeed, String(kmh));
     this._setText('gear', this.elGear, String(gear));
-    const rpmPct = Math.round(rpm * 100);
-    if (this._prev.rpm !== rpmPct) {
-      this._prev.rpm = rpmPct;
-      this.elRpm.style.width = `${rpmPct}%`;
-    }
-
-    const nitroPct = Math.round(player.nitro);
-    if (this._prev.nitro !== nitroPct) {
-      this._prev.nitro = nitroPct;
-      this.elNitroFill.style.width = `${nitroPct}%`;
-      this.elNitroPct.textContent = `${nitroPct}%`;
-    }
+    this.dial.draw(rpm, player.nitro / 100, player.boosting);
 
     this.elSpeedLines.classList.toggle('active', player.boosting || kmh > maxKmh * 0.98);
     this.elWrongWay.classList.toggle('hidden', !player.wrongWay);
@@ -226,7 +295,7 @@ export class HudController {
       const html = sorted
         .map((r) => {
           const hex = `#${r.color.toString(16).padStart(6, '0')}`;
-          return `<div class="st-row ${r.isPlayer ? 'player' : ''}"><span class="st-dot" style="background:${hex}"></span><span>${r.rank}.</span><span>${r.name}</span></div>`;
+          return `<div class="st-row ${r.isPlayer ? 'player' : ''}"><b>${r.rank}</b><i class="st-dot" style="background:${hex}"></i><span>${r.name}</span></div>`;
         })
         .join('');
       if (this._prev.standings !== html) {

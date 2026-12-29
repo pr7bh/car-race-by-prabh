@@ -157,6 +157,7 @@ function getCarPrototype(carId, template, slotFor, wheelNames = []) {
           obj.material.opacity = 0.3;
           obj.material.depthWrite = false;
         }
+        obj.material.forceSinglePass = true; // otherwise see-through parts look up their shader anew every frame
         meshes.push(obj);
       }
       obj.children.forEach(visit);
@@ -282,6 +283,9 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
     if (nm === 'lights_red') return 'tail';
     if (nm === 'lights') return 'head';
     if (nm.startsWith('rim_') || nm === 'trim') return 'details';
+    // Grille, lip, sills and seats are black, not grey
+    const black = { Interior_light: 0.02, Interior_dark: 0.02, plastic_gray: 0.03, Leather: 0.035 }[mesh.material.name];
+    if (black) mesh.material.color.setScalar(black);
     return null;
   }, ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr']);
   const materials = { paint: bodyMat, glass: glassMat, tail: tailMat, head: headMat, details: detailsMat };

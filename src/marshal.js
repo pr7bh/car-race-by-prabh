@@ -20,6 +20,7 @@ const ON_MARK = 3.3; // countdown time at which she has to stand there
 const WALK_PACE = 1.04;
 const WALK_SPEED = 2.3; // units per second on the way to her podium
 const RUN_SPEED = 6;
+const SEEN_FROM = 110; // further away she is too small to see, and keeps still
 
 // The "drop" clip: both arms come down, she bows after them and stands up again
 const DROP_START = 0.36;
@@ -27,7 +28,7 @@ const DROP_LOWEST = 0.97;
 const DROP_END = 1.75;
 
 // Where the flag pole points, as seen by her (x: her left, y: up, z: ahead)
-const POLE = {
+export const POLE = {
   carried: new THREE.Vector3(-0.26, 0.95, 0.16).normalize(),
   pointing: new THREE.Vector3(-0.72, 0.62, 0.3).normalize(),
   raised: new THREE.Vector3(-0.22, 0.97, 0.05).normalize(),
@@ -90,6 +91,23 @@ function createRamp() {
   return ramp;
 }
 
+// Puts the starter into `actor` as soon as her model has arrived. Resolves with the rig that moves her.
+export async function spawnStarter(actor) {
+  const gltf = await loadMarshal();
+  if (!gltf) return null;
+  const model = cloneSkinned(gltf.scene);
+  model.traverse((child) => {
+    if (!child.isMesh) return;
+    child.userData.sharedAsset = true; // geometry and texture are reused by the next track
+    child.castShadow = true;
+    child.receiveShadow = true;
+    child.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 1.6); // room for every pose
+  });
+  const rig = new StarterRig(model, gltf.animations);
+  actor.add(model);
+  return rig;
+}
+
 // `start`: road sample at the start line, `podiumPos`, `podiumYaw`: her place beside the track
 export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podiumYaw, roadHalf }) {
   const root = new THREE.Group();
@@ -111,19 +129,9 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
   root.add(flag.group);
 
   let rig = null;
-  loadMarshal().then((gltf) => {
-    if (!gltf) return;
-    const model = cloneSkinned(gltf.scene);
-    model.traverse((child) => {
-      if (!child.isMesh) return;
-      child.userData.sharedAsset = true; // geometry and texture are reused by the next track
-      child.castShadow = true;
-      child.receiveShadow = true;
-      child.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 1.6); // room for every pose
-    });
-    rig = new StarterRig(model, gltf.animations);
-    actor.add(model);
-    flag.group.visible = true;
+  spawnStarter(actor).then((spawned) => {
+    rig = spawned;
+    flag.group.visible = !!rig;
   });
 
   const travel = start.tangent; // direction the cars drive in
@@ -201,7 +209,7 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
     return pace * dt;
   };
 
-  function update(dt, { state = 'menu', countdown = 0, won = false, revving = false, player = null, cars = [] } = {}) {
+  function update(dt, { state = 'menu', countdown = 0, won = false, revving = false, player = null, cars = [], eye = null } = {}) {
     dt = Math.min(0.05, Math.max(0.001, dt));
     clock += dt;
 
@@ -377,7 +385,8 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
     keyLight.position.set(pos.x + Math.sin(yaw) * 2.6, pos.y + 4.4, pos.z + Math.cos(yaw) * 2.6);
 
     updateWind(cars, dt);
-    if (rig) {
+    const offDuty = mode === 'leaving' || mode === 'podium';
+    if (rig && !(offDuty && eye && eye.distanceToSquared(pos) > SEEN_FROM ** 2)) {
       // The air she feels includes her own movement
       _v.subVectors(pos, lastPos);
       const moved = _v.length() < 1 ? 1 / dt : 0;

@@ -9,6 +9,7 @@ const STEP = 0.82;
 export class AdaptiveResolution {
   constructor(renderer, maxRatio) {
     this.renderer = renderer;
+    this.full = maxRatio;
     this.max = maxRatio;
     this.min = Math.max(0.7, maxRatio * 0.55);
     this.ratio = maxRatio;
@@ -29,6 +30,15 @@ export class AdaptiveResolution {
   apply(ratio) {
     this.ratio = ratio;
     this.renderer.setPixelRatio(ratio);
+  }
+
+  // Soft scenes look the same with fewer pixels. A reduction made so far carries over.
+  limit(max) {
+    max = Math.min(max, this.full);
+    if (max === this.max) return;
+    const share = this.ratio / this.max;
+    this.max = max;
+    this.apply(Math.max(Math.min(this.min, max), max * share));
   }
 
   // Call once per frame, before rendering (resizing clears the canvas)
