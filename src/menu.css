@@ -317,8 +317,7 @@
 
 @media (max-width: 350px) {
   .menu-title { display: none; }
-  .nav-note { font-size: 13px; }
-  .menu-home .nav-race .nav-note { white-space: normal; text-align: right; }
+  .menu-home .nav-note { font-size: 13px; line-height: 1.25; white-space: normal; text-wrap: balance; text-align: right; }
 }
 
 /* Low windows on a laptop */

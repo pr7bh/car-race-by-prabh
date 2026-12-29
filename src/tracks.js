@@ -654,14 +654,16 @@ export function buildTrack(def) {
   const railR = new THREE.Mesh(makeRibbonGeometry(samples, barrierOffset, barrierOffset + 0.55, 1.38, 1, 0.05), railMat);
   group.add(railL, railR);
 
-  // Start / Finish checkered strip
+  // Start / Finish checkered strip, painted on the road. The race starter stands on it, so it has to lie
+  // flat, without a polygon offset, which would cover the soles of her shoes.
   const s0 = samples[0];
   const checker = new THREE.Mesh(
     new THREE.PlaneGeometry(def.roadWidth, 4.2),
-    new THREE.MeshBasicMaterial({ map: createCheckerTexture(), polygonOffset: true, polygonOffsetFactor: -2 })
+    new THREE.MeshLambertMaterial({ map: createCheckerTexture() })
   );
+  checker.receiveShadow = true;
   checker.position.copy(s0.point);
-  checker.position.y += 0.145;
+  checker.position.y += 0.048; // the road is at 0.04
   checker.rotation.order = 'YXZ';
   const startYaw = Math.atan2(s0.tangent.x, s0.tangent.z);
   checker.rotation.y = startYaw;

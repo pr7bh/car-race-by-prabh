@@ -35,6 +35,10 @@ const HAIR_STOPS = [
   { a: [0, 0.26, 0], b: [0, 0, 0.005], r: 0.088 },
 ];
 
+// Soft shadow under each shoe (width and length, in her own units), and how high the ball of the foot is
+// while the shoe stands on the ground
+const STEP = { width: 0.21, length: 0.37, rest: 0.038 };
+
 const { slerpFlat, multiplyQuaternionsFlat } = THREE.Quaternion;
 const { clamp, smoothstep } = THREE.MathUtils;
 const _hips = new THREE.Quaternion();
@@ -90,6 +94,22 @@ const pushOut = (p, a, b, radius) => {
   const distance = _from.length();
   if (distance < radius && distance > 1e-5) p.addScaledVector(_from, (radius - distance) / distance);
 };
+
+let stepTexture = null;
+function getStepTexture() {
+  if (stepTexture) return stepTexture;
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    const r = Math.hypot((i % size) + 0.5 - size / 2, Math.floor(i / size) + 0.5 - size / 2) / (size / 2);
+    data[i * 4 + 3] = 255 * (1 - smoothstep(r, 0.18, 1));
+  }
+  stepTexture = new THREE.DataTexture(data, size, size);
+  stepTexture.minFilter = stepTexture.magFilter = THREE.LinearFilter;
+  stepTexture.needsUpdate = true;
+  stepTexture.userData.shared = true;
+  return stepTexture;
+}
 
 // One recorded movement: joint rotations for every frame, at a constant frame rate
 class Clip {
@@ -233,6 +253,17 @@ export class StarterRig {
     });
     this.hairStops = HAIR_STOPS.map(({ a, b }) => ({ a: new THREE.Vector3(...a), b: new THREE.Vector3(...b), from: new THREE.Vector3(), to: new THREE.Vector3() }));
 
+    // Heels are far too thin for a shadow map
+    this.steps = ['R', 'L'].map((side) => {
+      const shade = new THREE.Mesh(
+        new THREE.PlaneGeometry(STEP.width, STEP.length).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ map: getStepTexture(), color: 0x000000, transparent: true, depthWrite: false })
+      );
+      shade.renderOrder = 1;
+      model.add(shade);
+      return { shade, joints: ['thigh', 'shin', 'foot', 'toe'].map((name) => bone[name + side]) };
+    });
+
     this.move('stand', { fade: 0 });
     this.jump = true;
   }
@@ -351,7 +382,25 @@ export class StarterRig {
     // Back from "relative to the ground" to "relative to the hips"
     bone.spine.quaternion.premultiply(_hips.copy(bone.hips.quaternion).invert());
     this.#spreadTwist();
+    this.#shadeSteps();
     this.jump = false;
+  }
+
+  // The shadow under a shoe follows it and fades as the foot leaves the ground
+  #shadeSteps() {
+    for (const { shade, joints } of this.steps) {
+      _part.copy(this.bone.hips.quaternion);
+      _joint.copy(this.hip);
+      for (const joint of joints) {
+        _point.copy(_joint);
+        _joint.add(_v.copy(joint.position).applyQuaternion(_part));
+        _part.multiply(joint.quaternion);
+      }
+      // Now `_point` is the ankle and `_joint` the ball of the foot
+      shade.position.set((_point.x + _joint.x) / 2, 0.002, (_point.z + _joint.z) / 2);
+      shade.rotation.y = Math.atan2(_joint.x - _point.x, _joint.z - _point.z);
+      shade.material.opacity = 0.7 * (1 - smoothstep(_joint.y, STEP.rest, STEP.rest + 0.1));
+    }
   }
 
   // Turn the head: add the missing angle, a part of it in the neck

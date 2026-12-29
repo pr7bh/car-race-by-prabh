@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
-import { getPBRSet } from './assets.js';
+import { getPBRSet, loadCarModel } from './assets.js';
 import { CAR_SPECS, createCarMesh } from './cars.js';
 import { createFlag } from './flag.js';
 import { POLE, spawnStarter } from './marshal.js';
@@ -96,11 +96,17 @@ const createShadeTexture = () => canvasTexture(64, 128, (ctx, w, h) => {
   ctx.putImageData(image, 0, 0);
 });
 
-const loadPicture = (url, onLoad) => {
-  const texture = new THREE.TextureLoader().load(url, onLoad, undefined, () => onLoad?.(null));
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-};
+// The two pictures of the city. They are small, so they are fetched before the big files, not after them.
+export function loadCity() {
+  const ready = [];
+  const [skyline, around] = ['/menu/skyline.webp', '/menu/city-env.webp'].map((url) => {
+    let texture;
+    ready.push(new Promise((done) => { texture = new THREE.TextureLoader().load(url, done, undefined, () => done()); }));
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+  });
+  return { skyline, around, ready: Promise.all(ready) };
+}
 
 // What the paint reflects: the city all around, and long studio lights overhead and at the sides
 function createReflections(pmrem, city) {
@@ -209,7 +215,7 @@ function createTubes() {
 }
 
 export class Showroom {
-  constructor(renderer, pmrem) {
+  constructor(renderer, pmrem, city = loadCity()) {
     this.renderer = renderer;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x05060d);
@@ -223,6 +229,7 @@ export class Showroom {
     this.blackout = 0;
     this.selected = 0;
     this.pending = null;
+    this.late = new Map(); // cars whose file arrived after the menu opened, waiting for the dark
     this.view = 'home';
     this.stand = STANDS.middle;
     this.shot = null;
@@ -232,18 +239,11 @@ export class Showroom {
     this.moodTime = 0;
     this.nextWave = 7;
 
-    const ready = [];
-    const picture = (url) => {
-      let texture;
-      ready.push(new Promise((resolve) => { texture = loadPicture(url, resolve); }));
-      return texture;
-    };
-    this.#build(picture);
-    const city = picture('/menu/city-env.webp');
-    // Resolves when everything is in place, she can still arrive later
-    this.ready = Promise.all(ready).then(() => {
-      this.scene.environment = createReflections(pmrem, city.image ? city : null);
-      city.dispose();
+    this.#build(city.skyline);
+    // Resolves when everything is in place. She and the cars can still arrive later.
+    this.ready = city.ready.then(() => {
+      this.scene.environment = createReflections(pmrem, city.around.image ? city.around : null);
+      city.around.dispose();
     });
   }
 
@@ -254,7 +254,7 @@ export class Showroom {
 
     const skyline = new THREE.Mesh(
       new THREE.CylinderGeometry(70, 70, 28, 48, 1, true, Math.PI - 0.75, 1.5),
-      new THREE.MeshBasicMaterial({ map: picture('/menu/skyline.webp'), side: THREE.BackSide, fog: false, color: 0xe6e6f2 })
+      new THREE.MeshBasicMaterial({ map: picture, side: THREE.BackSide, fog: false, color: 0xe6e6f2 })
     );
     skyline.material.map.wrapS = THREE.RepeatWrapping;
     skyline.material.map.repeat.x = -1; // seen from the inside
@@ -302,18 +302,16 @@ export class Showroom {
     }));
 
     // Hardly any light gets under a car this low
-    const shadeGeometry = new THREE.PlaneGeometry(2.9, 5.6).rotateX(-Math.PI / 2);
-    const shadeMaterial = new THREE.MeshBasicMaterial({ map: createShadeTexture(), color: 0x000000, transparent: true, depthWrite: false, fog: false });
-    this.cars = CAR_SPECS.map((spec) => {
-      const car = createCarMesh(spec.color, spec.stripe, { carId: spec.id, sunShadow: true });
-      const shade = new THREE.Mesh(shadeGeometry, shadeMaterial);
-      shade.position.y = 0.015;
-      shade.renderOrder = 1;
-      car.root.add(shade);
-      car.root.traverse((part) => {
-        if (part.isMesh && HIDDEN_PARTS.test(part.material.name)) part.layers.set(DIRECT_ONLY);
-      });
+    this.carShade = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.9, 5.6).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ map: createShadeTexture(), color: 0x000000, transparent: true, depthWrite: false, fog: false })
+    );
+    this.carShade.position.y = 0.015;
+    this.carShade.renderOrder = 1;
+    this.cars = CAR_SPECS.map((spec, i) => {
+      const car = this.#createCar(spec);
       scene.add(car.root);
+      if (!car.isFerrari) loadCarModel(spec.id).then((model) => model && this.#bringIn(i));
       return car;
     });
     this.#park();
@@ -342,16 +340,36 @@ export class Showroom {
     });
   }
 
+  #createCar(spec) {
+    const car = createCarMesh(spec.color, spec.stripe, { carId: spec.id, sunShadow: true });
+    car.root.add(this.carShade.clone());
+    car.root.traverse((part) => {
+      if (part.isMesh && HIDDEN_PARTS.test(part.material.name)) part.layers.set(DIRECT_ONLY);
+    });
+    return car;
+  }
+
+  // On a slow connection a car can arrive when the menu is open already. It rolls in with the lights off.
+  async #bringIn(index) {
+    const car = this.#createCar(CAR_SPECS[index]);
+    await this.renderer.compileAsync(car.root, this.camera, this.scene);
+    this.late.set(index, car);
+    this.blackout = BLACKOUT;
+  }
+
   // The selected car gets the best place, the others stand beside and behind her
   #park() {
     const order = [this.selected, ...CAR_SPECS.keys()].filter((car, i, all) => all.indexOf(car) === i);
     order.forEach((car, place) => {
-      const { root } = this.cars[car];
+      const { root, isFerrari } = this.cars[car];
       const { x, z, yaw } = PLACES[place];
       root.position.set(x, 0, z);
       root.rotation.y = yaw;
+      // Until its file is here a car is a simple model, which only shows if it is the selected one
+      root.visible = !!isFerrari || place === 0;
       const [side, height, front] = LAMPS[CAR_SPECS[car].id];
       for (const flare of this.flares.slice(place * 2, place * 2 + 2)) {
+        flare.glow.visible = flare.line.visible = root.visible;
         flare.at.set(flare.side * side, height, front).applyAxisAngle(UP, yaw).add(root.position);
         flare.front.set(Math.sin(yaw), 0, Math.cos(yaw));
       }
@@ -395,6 +413,20 @@ export class Showroom {
     this.shot = null;
     this.blackout = 0;
     this.floor.userData.fresh = false;
+    this.#changePlaces();
+  }
+
+  // Everything that must not be seen: a car joins, another one moves to the front, she walks over
+  #changePlaces() {
+    for (const [index, car] of this.late) {
+      this.scene.remove(this.cars[index].root);
+      this.scene.add(car.root);
+      this.cars[index] = car;
+    }
+    this.late.clear();
+    this.selected = this.pending ?? this.selected;
+    this.pending = null;
+    this.#park();
     this.#placeStarter();
   }
 
@@ -482,7 +514,7 @@ export class Showroom {
     // She looks at the camera
     _v.copy(this.camera.position).sub(this.actor.position);
     const yaw = Math.atan2(_v.x, _v.z) - this.stand.yaw + this.sway.x * 0.12;
-    const pitch = Math.atan2(1.62 * PERSON - _v.y, Math.hypot(_v.x, _v.z));
+    const pitch = Math.atan2(1.69 * PERSON - _v.y, Math.hypot(_v.x, _v.z)); // from her eyes
     rig.update(dt, {
       yaw, pitch, attention: 0.9, carry, pole: this.pole, spin: 0,
       wind: _look.copy(this.wind).applyAxisAngle(UP, -this.stand.yaw),
@@ -496,12 +528,7 @@ export class Showroom {
     if (this.blackout > 0) {
       this.blackout -= dt;
       this.power = damp(this.power, 0, 30, dt);
-      if (this.blackout <= 0) {
-        this.selected = this.pending ?? this.selected;
-        this.pending = null;
-        this.#park();
-        this.#placeStarter();
-      }
+      if (this.blackout <= 0) this.#changePlaces();
     } else {
       this.power = damp(this.power, 1, 5, dt);
     }

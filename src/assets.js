@@ -15,6 +15,7 @@ const MAX_ANISO = isMobile ? 4 : 8;
 
 const cache = {
   cars: {},
+  carLoads: {},
   carPromises: {},
   marshal: null,
   marshalPromise: null,
@@ -37,11 +38,10 @@ function withTimeout(promise, ms, fallback = null) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-export function preloadCarModel(carId) {
-  if (cache.cars[carId]) return Promise.resolve(cache.cars[carId]);
-  if (cache.carPromises[carId]) return cache.carPromises[carId];
+// Resolves whenever the car arrives, even after the loading screen stopped waiting (null: it can't be loaded)
+export function loadCarModel(carId) {
   const url = CAR_GLB_URLS[carId] || CAR_GLB_URLS.viper;
-  const raw = new Promise((resolve) => {
+  cache.carLoads[carId] ??= new Promise((resolve) => {
     gltfLoader.load(
       url,
       (gltf) => {
@@ -55,7 +55,12 @@ export function preloadCarModel(carId) {
       }
     );
   });
-  cache.carPromises[carId] = withTimeout(raw, 12000, null);
+  return cache.carLoads[carId];
+}
+
+export function preloadCarModel(carId) {
+  if (cache.cars[carId]) return Promise.resolve(cache.cars[carId]);
+  cache.carPromises[carId] ??= withTimeout(loadCarModel(carId), 12000, null);
   return cache.carPromises[carId];
 }
 
@@ -87,6 +92,24 @@ function unscramble(buffer) {
   return buffer;
 }
 
+// Seen from far away, one pixel covers several parts of a texture, and her small bikini would blend into the
+// skin around it. Her triangles are tiny by then, so the color comes from their corners instead.
+function keepColorsApart(material) {
+  material.onBeforeCompile = (shader) => {
+    // `centroid`: never from outside the triangle, no matter how small it is
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D map;\ncentroid varying vec3 vCorners;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvCorners = textureLod(map, vMapUv, 2.0).rgb;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\ncentroid varying vec3 vCorners;')
+      .replace('#include <map_fragment>', `
+        vec2 texel = vMapUv * vec2(textureSize(map, 0));
+        float covered = max(length(dFdx(texel)), length(dFdy(texel))); // pixels of the texture in one on screen
+        diffuseColor.rgb *= mix(texture2D(map, vMapUv).rgb, vCorners, smoothstep(12.0, 30.0, covered));
+      `);
+  };
+}
+
 // Resolves whenever the race starter arrives, even after the loading screen stopped waiting
 export function loadMarshal() {
   if (cache.marshal) return Promise.resolve(cache.marshal);
@@ -96,7 +119,10 @@ export function loadMarshal() {
       return response.arrayBuffer();
     })
     .then((buffer) => gltfLoader.parseAsync(unscramble(buffer), ''))
-    .then((gltf) => (cache.marshal = gltf))
+    .then((gltf) => {
+      gltf.scene.traverse((o) => { if (o.material?.map) keepColorsApart(o.material); });
+      return (cache.marshal = gltf);
+    })
     .catch((err) => {
       console.warn('Race starter failed to load:', err);
       return null;

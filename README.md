@@ -9,7 +9,7 @@ A 3D browser car racing game built with **Three.js** and **Vite**.
 - **3 GT Cars:** GT-R Viper, Apex 911, and Valkyrie V8 with clearcoat paint, steering/spinning wheels, flared arches, rear LED lightbar, multi-spoke rims with red calipers, suspension pitch & roll, and nitro exhaust flames.
 - **Driving Physics & AI:** Arcade-sim drifting (`Space`) that charges **Nitro** (`Shift` / `E` / `N`), launch boost on green, 3 AI opponents (Club / Pro / Ace), spark collisions, and persistent best-time records.
 - **Recorded Sound:** Real engine recordings blended by revs through a six-speed gearbox, exhaust backfires, tire squeal, curbs, gravel, crashes, passing traffic with Doppler, and a grandstand crowd.
-- **Race Starter:** A motion-captured starter walks onto the grid with a checkered flag, points out both rows of cars, throws her arms up and drops the flag for GO. Flag and hair move in the wind of the passing cars.
+- **Race Starter:** A motion-captured starter in a red bikini and red stiletto heels walks onto the grid with a checkered flag, points out both rows of cars, throws her arms up and drops the flag for GO. Flag and hair move in the wind of the passing cars.
 
 ## Controls
 - `W A S D` / Arrow Keys — Drive & steer
@@ -30,7 +30,7 @@ npm run dev
 Deployed at [car-race-by-prabh.vercel.app](https://car-race-by-prabh.vercel.app)
 
 ## Credits
-- **Race starter**: [Azure Horizon Bikini Portrait](https://sketchfab.com/3d-models/azure-horizon-bikini-portrait-3eb692eed94f49e9982f8d3a050e82f8) 3D model by [markrobust10](https://sketchfab.com/markrobust10), used under the [Sketchfab Standard License](https://sketchfab.com/licenses). Rebuilt with a skeleton for this game on the [MakeHuman](http://www.makehumancommunity.org) base mesh (CC0). The license doesn't allow offering the model as a separate file, so `starter.bin` is stored scrambled.
+- **Race starter**: [Azure Horizon Bikini Portrait](https://sketchfab.com/3d-models/azure-horizon-bikini-portrait-3eb692eed94f49e9982f8d3a050e82f8) 3D model by [markrobust10](https://sketchfab.com/markrobust10), used under the [Sketchfab Standard License](https://sketchfab.com/licenses). Rebuilt with a skeleton for this game on the [MakeHuman](http://www.makehumancommunity.org) base mesh (CC0), with the bikini recolored red and stiletto heels added. The license doesn't allow offering the model as a separate file, so `starter.bin` is stored scrambled.
 - **Race starter motion**: walking, running, waiting and raising the flag from the [Open Motion Project](https://accad.osu.edu/research/motion-lab/mocap-system-and-data) by ACCAD/The Ohio State University ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), adapted). Hand signals, bow and turn were obtained from [mocap.cs.cmu.edu](http://mocap.cs.cmu.edu); the database was created with funding from NSF EIA-0196217.
 - **Ferrari 458 Italia** model from [Three.js examples](https://github.com/mrdoob/three.js).
 - **Porsche 911** model from [ASouthernCat/Porsche911-carshow-threejs](https://github.com/ASouthernCat/Porsche911-carshow-threejs).

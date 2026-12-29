@@ -9,7 +9,7 @@ import { StarterRig } from './starter.js';
 // points out the two rows of cars, throws both arms up and drops the flag for GO!. The cars rush past,
 // she turns and waves the flag after them, then walks to her podium, where she waves at everyone who
 // comes by.
-const SCALE = 1.735; // 2.95 units tall, to match the slightly oversized cars
+const SCALE = 1.735; // 3.1 units tall in her heels, to match the slightly oversized cars
 const PODIUM_HEIGHT = 0.85;
 const RAMP_START = 2.15; // distance from the center of the podium
 const RAMP_LENGTH = 2.4;
@@ -142,11 +142,14 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
 
   // The open corner of the podium points at the approaching cars, and the ramp leads down from there
   const rampTop = podiumTop.clone().addScaledVector(travel, -RAMP_START);
-  const rampFoot = podiumTop.clone().addScaledVector(travel, -RAMP_START - RAMP_LENGTH).setY(start.point.y + 0.05);
+  const rampFoot = podiumTop.clone().addScaledVector(travel, -RAMP_START - RAMP_LENGTH).setY(start.point.y + 0.012);
   const ramp = createRamp();
   ramp.position.copy(rampTop);
   ramp.rotation.y = facingCars;
   root.add(ramp);
+
+  // The ground beside the start line: asphalt, curb, gravel. `side`: distance from the middle of the road
+  const groundAt = (side) => start.point.y + (side < roadHalf - 0.1 ? 0.05 : side < roadHalf + 1.4 ? 0.13 : -0.04);
 
   const pos = podiumTop.clone();
   let yaw = podiumYaw;
@@ -360,7 +363,10 @@ export function createRaceMarshal({ accentHex = 0xff3b30, start, podiumPos, podi
         _x.set(Math.sin(yaw), 0, Math.cos(yaw)).lerp(_v.divideScalar(left), Math.min(1, 1.2 / left)).normalize();
         pos.addScaledVector(_x, step);
         const climb = _x.subVectors(pos, rampFoot).dot(travel) / RAMP_LENGTH;
-        pos.y = waypoint === 0 ? rampFoot.y : THREE.MathUtils.lerp(rampFoot.y, rampTop.y, THREE.MathUtils.clamp(climb, 0, 1));
+        const floor = waypoint === 0
+          ? groundAt(_x.subVectors(pos, start.point).dot(start.right))
+          : THREE.MathUtils.lerp(rampFoot.y, rampTop.y, THREE.MathUtils.clamp(climb, 0, 1));
+        pos.y += THREE.MathUtils.clamp(floor - pos.y, -1.3 * dt, 1.3 * dt);
       }
     } else {
       pos.copy(podiumTop);

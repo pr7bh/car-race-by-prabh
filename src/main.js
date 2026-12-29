@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getCarTemplate, getHDRIUrl, getLoadedHDRI, loadHDRI, preloadAllGameAssets, releaseHDRI } from './assets.js';
+import { getCarTemplate, getHDRIUrl, getLoadedHDRI, loadCarModel, loadHDRI, preloadAllGameAssets, releaseHDRI } from './assets.js';
 import { SoundEngine } from './audio.js';
 import { AI_COLORS, CAR_SPECS, createCarMesh } from './cars.js';
 import { formatTime, HudController, ordinal } from './hud.js';
@@ -15,7 +15,7 @@ import { INTRO_TIME } from './marshal.js';
 import { leaderboardRows, Menu, moveFocus } from './menu.js';
 import { buildTrack, TRACK_DEFS } from './tracks.js';
 import { LITE, VehicleGlow } from './scenery.js';
-import { Showroom } from './showroom.js';
+import { loadCity, Showroom } from './showroom.js';
 import { createSkyEnvironment, sceneTime } from './sky.js';
 import { createEnvTexture } from './textures.js';
 import { resolveTrafficInteractions, spawnTraffic, stepTraffic } from './traffic.js';
@@ -160,12 +160,17 @@ class RacingGame {
     };
 
     try {
+      const city = loadCity();
       await preloadAllGameAssets(({ pct, label }) => setProgress(pct, label));
-      this.showroom = new Showroom(this.renderer, this.pmrem);
+      this.showroom = new Showroom(this.renderer, this.pmrem, city);
       this.showroom.resize(window.innerWidth, window.innerHeight);
 
       this.loadTrackAndCars(true);
       this.upgradeRacersToGLB();
+      // Cars that are still on their way join on the circuit behind the menu, or else in the next race
+      for (const { id } of CAR_SPECS) {
+        if (!getCarTemplate(id)) loadCarModel(id).then(() => { if (this.state === 'menu') this.upgradeRacersToGLB(); });
+      }
 
       // Pre-compile WebGL shaders before revealing the scene so first drive never stutters!
       setProgress(97, 'Warming up');
@@ -276,7 +281,9 @@ class RacingGame {
   acquireCarMesh({ id, spec, color, stripe, isPlayer }, { addHeadlightBeam, underglow }) {
     const key = `${id}|${spec.id}|${underglow}`;
     let mesh = this.carPool.get(key);
-    if (!mesh || (!mesh.isFerrari && getCarTemplate(spec.id))) {
+    const late = mesh && !mesh.isFerrari && getCarTemplate(spec.id); // so far there was only the simple model
+    if (!mesh || late) {
+      if (late) this.needsWarmUp = true;
       mesh = createCarMesh(color, stripe, { carId: spec.id, addHeadlightBeam, underglow, isPlayer, sunShadow: !underglow && !LITE });
       this.carPool.set(key, mesh);
     }
