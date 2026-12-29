@@ -1,3 +1,9 @@
-# This repository is public, and most songs may not be published: they stay on this computer
+# This repository is public, and most songs may not be published: new ones stay on this computer
 *
 !.gitignore
+
+# Published with the artists' permission
+!cheema-y-ceo.mp3
+!cheema-y-customs.mp3
+!cheema-y-g-star.mp3
+!real-boss-xyz.mp3
