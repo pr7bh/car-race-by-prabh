@@ -1,3 +1,5 @@
+import { LOUDEST, QUIETEST } from './beat.js';
+
 // The songs in src/music play one after the other, over and over, in the menus and in the race.
 // Put other files into that folder to change them. Without any, there is no music.
 const SONGS = Object.values(import.meta.glob('./music/*.{mp3,m4a,ogg}', { eager: true, query: '?url', import: 'default' }));
@@ -21,7 +23,16 @@ export class Music {
     this.player = new Audio();
     this.gain = ctx.createGain();
     this.gain.gain.value = 0;
-    ctx.createMediaElementSource(this.player).connect(this.gain).connect(output);
+    const source = ctx.createMediaElementSource(this.player);
+    source.connect(this.gain).connect(output);
+    // For lights that move with the song
+    this.analyser = ctx.createAnalyser();
+    this.analyser.fftSize = 2048;
+    this.analyser.smoothingTimeConstant = 0;
+    this.analyser.minDecibels = QUIETEST;
+    this.analyser.maxDecibels = LOUDEST;
+    this.bytes = new Uint8Array(this.analyser.frequencyBinCount);
+    source.connect(this.analyser);
 
     this.song = Math.floor(Math.random() * SONGS.length); // not the same one first on every visit
     this.failed = 0;
@@ -44,6 +55,18 @@ export class Music {
   setMuted(muted) {
     this.muted = muted;
     this.#fade();
+  }
+
+  // How strong each frequency of the song is right now, or null while there is nothing to hear
+  spectrum() {
+    if (!this.analyser || !this.level || this.player.paused) return null;
+    this.analyser.getByteFrequencyData(this.bytes);
+    return this.bytes;
+  }
+
+  // The step from one of them to the next, in Hz
+  get binWidth() {
+    return this.ctx.sampleRate / this.analyser.fftSize;
   }
 
   // Browsers refuse to play before the first click, tap or key press, so each of them tries again

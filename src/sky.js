@@ -180,6 +180,7 @@ export function createWater(def, { depth, skyline = null }) {
     `,
   });
   const water = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000).rotateX(-Math.PI / 2), material);
+  water.name = 'water';
   water.position.set(depth.x + depth.size / 2, def.waterY, depth.z + depth.size / 2);
   return water;
 }
@@ -193,7 +194,10 @@ export function createSky(def) {
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
+    defines: def.rainy ? { STORM: '' } : {},
     uniforms: {
+      flash: { value: 0 }, // lightning
+      flashDir: { value: new THREE.Vector3(0, 1, 0) },
       noiseMap: { value: getNoiseTexture() },
       time: sceneTime,
       topColor: { value: new THREE.Color(def.skyTop) },
@@ -217,8 +221,8 @@ export function createSky(def) {
     `,
     fragmentShader: `
       uniform sampler2D noiseMap;
-      uniform float time, cloudCover, glow;
-      uniform vec3 topColor, midColor, horizonColor, sunDir, sunColor, cloudLit, cloudShade;
+      uniform float time, cloudCover, glow, flash;
+      uniform vec3 topColor, midColor, horizonColor, sunDir, sunColor, cloudLit, cloudShade, flashDir;
       varying vec3 vDir;
       float cloudNoise(vec2 p) {
         vec2 drift = vec2(time * 0.0016, time * 0.0007);
@@ -246,6 +250,13 @@ export function createSky(def) {
         col += sunColor * smoothstep(0.99925, 0.9997, s) * mix(1.2, 5.0, glow) * (1.0 - density);
         col = mix(col, cloud, density);
 
+        #ifdef STORM
+          // Lightning lights up the clouds from inside, most of all where it comes from
+          float near = max(dot(d, flashDir), 0.0);
+          float thick = smoothstep(cloudCover - 0.3, cloudCover + 0.3, n);
+          col += vec3(0.55, 0.66, 1.0) * flash * (0.07 + 0.3 * pow(near, 5.0) + 0.75 * pow(near, 50.0)) * (0.25 + thick);
+        #endif
+
         // A little dither hides banding in the smooth gradient
         col += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
         gl_FragColor = vec4(col, 1.0);
@@ -257,6 +268,7 @@ export function createSky(def) {
   dome.frustumCulled = false;
   dome.renderOrder = 10; // after other opaque objects, so hidden sky pixels are never shaded
   group.add(dome);
+  group.userData.uniforms = material.uniforms;
 
   if (night && !def.rainy) {
     const COUNT = 1100;

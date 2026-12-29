@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { getPBRSet } from './assets.js';
 import { batchStaticGroup } from './batching.js';
+import { BANDS } from './beat.js';
+import { CityLights } from './citylights.js';
 import { createTreeFactory } from './foliage.js';
 import { createRaceMarshal } from './marshal.js';
 import {
@@ -33,6 +35,8 @@ import {
   snowAmount,
 } from './scenery.js';
 import { createSky, createWater, fbm } from './sky.js';
+import { Storm } from './storm.js';
+import { MIRRORED, showInRoad, WetRoad } from './wetroad.js';
 
 export const TRACK_DEFS = [
   {
@@ -300,6 +304,31 @@ function makeRibbonGeometry(samples, halfWStart, halfWEnd, yOffset, uScale, vSca
   return geo;
 }
 
+// Upright band along the road that faces the middle of it
+function makeStripGeometry(samples, offset, bottom, top, vScale) {
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  let dist = 0;
+  for (let i = 0; i <= samples.length; i++) {
+    const { point, right } = samples[i % samples.length];
+    if (i) dist += point.distanceTo(samples[i - 1].point);
+    for (const height of [bottom, top]) {
+      positions.push(point.x + right.x * offset, point.y + height, point.z + right.z * offset);
+      uvs.push(height === top ? 1 : 0, dist * vScale);
+    }
+    if (i === samples.length) break;
+    const a = i * 2;
+    if (offset > 0) indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    else indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
 // Patch of light lying on the road around sample `i`, following every bend and bump
 function makeLightPoolGeometry(samples, i, center, halfWidth) {
   const REACH = 5;
@@ -411,6 +440,8 @@ export function buildTrack(def) {
   const barrierOffset = roadHalf + def.shoulderWidth;
 
   const isNight = def.theme === 'night';
+  const lights = isNight ? new CityLights(totalLength) : null; // everything that glows with the music
+  const wet = def.rainy ? new WetRoad(LITE) : null;
   const isDay = def.theme === 'day';
   const isAlpine = def.theme === 'alpine';
 
@@ -602,8 +633,9 @@ export function buildTrack(def) {
     roughnessMap: realAsphalt.roughnessMap,
     roughness: def.rainy ? 0.24 : def.theme === 'night' ? 0.56 : 0.88,
     metalness: def.rainy ? 0.42 : def.theme === 'night' ? 0.24 : 0.06,
-    envMapIntensity: def.rainy ? 2.1 : def.theme === 'night' ? 1.45 : 0.85,
+    envMapIntensity: def.rainy ? 0.7 : def.theme === 'night' ? 1.45 : 0.85,
   });
+  if (wet) wet.soak(roadMat, 1);
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
   group.add(roadMesh);
@@ -611,6 +643,7 @@ export function buildTrack(def) {
   // Gravel/Asphalt Runoff Shoulder Ribbon (clean vertical separation stops Z-fighting!)
   const shoulderGeo = makeRibbonGeometry(samples, -barrierOffset, barrierOffset, -0.05, 1, 0.08);
   const shoulderMat = new THREE.MeshLambertMaterial({ map: createShoulderTexture(def) });
+  if (wet) wet.soak(shoulderMat, 0.8);
   const shoulderMesh = new THREE.Mesh(shoulderGeo, shoulderMat);
   shoulderMesh.receiveShadow = true;
   group.add(shoulderMesh);
@@ -623,6 +656,7 @@ export function buildTrack(def) {
     emissive: def.theme === 'night' ? new THREE.Color(def.curbA) : new THREE.Color(0x000000),
     emissiveIntensity: def.theme === 'night' ? 0.35 : 0,
   });
+  if (lights) lights.wave(curbMat, 0.11);
   const curbL = new THREE.Mesh(makeRibbonGeometry(samples, -roadHalf - 1.35, -roadHalf + 0.05, 0.125, 1, 0.11), curbMat);
   const curbR = new THREE.Mesh(makeRibbonGeometry(samples, roadHalf - 0.05, roadHalf + 1.35, 0.125, 1, 0.11), curbMat);
   curbL.receiveShadow = true;
@@ -650,8 +684,13 @@ export function buildTrack(def) {
   const railMat = new THREE.MeshBasicMaterial({
     color: def.theme === 'night' ? 0x00f0ff : 0xff3b30,
   });
-  const railL = new THREE.Mesh(makeRibbonGeometry(samples, -barrierOffset - 0.55, -barrierOffset, 1.38, 1, 0.05), railMat);
-  const railR = new THREE.Mesh(makeRibbonGeometry(samples, barrierOffset, barrierOffset + 0.55, 1.38, 1, 0.05), railMat);
+  if (lights) lights.wave(railMat, 0.05);
+  // At night it is a light strip along the inside, right below the top edge
+  const rail = (side) => (isNight
+    ? makeStripGeometry(samples, side * (barrierOffset - 0.03), 1.2, 1.37, 0.05)
+    : makeRibbonGeometry(samples, Math.min(side * barrierOffset, side * (barrierOffset + 0.55)), Math.max(side * barrierOffset, side * (barrierOffset + 0.55)), 1.38, 1, 0.05));
+  const railL = new THREE.Mesh(rail(-1), railMat);
+  const railR = new THREE.Mesh(rail(1), railMat);
   group.add(railL, railR);
 
   // Start / Finish checkered strip, painted on the road. The race starter stands on it, so it has to lie
@@ -818,6 +857,7 @@ export function buildTrack(def) {
         poolMats.set(color, new THREE.MeshBasicMaterial({
           map: getGlowTexture(), color, transparent: true, opacity: def.rainy ? 0.15 : 0.13, depthWrite: false, blending: THREE.AdditiveBlending,
         }));
+        lights.opacity(poolMats.get(color), 0.7, 1.9);
       }
       group.add(new THREE.Mesh(makeLightPoolGeometry(samples, i, side * roadHalf * 0.3, def.roadWidth * 0.575), poolMats.get(color)));
     }
@@ -834,6 +874,8 @@ export function buildTrack(def) {
   // Every light is evaluated for every pixel on screen, so only the lamps nearest the player get a
   // real light. Each fades out before it is handed to another lamp, so the swap is never visible.
   const lampLights = [];
+  let lampPower = 1;
+  if (lights) lights.pulse((k) => { lampPower = k; }, 0.75, 1.7);
   for (let i = 0; i < Math.min(4, lamps.length); i++) {
     const light = new THREE.PointLight(0xffffff, 0, 55, 1.3);
     lampLights.push(light);
@@ -849,7 +891,7 @@ export function buildTrack(def) {
       const lamp = lamps[i];
       light.position.copy(lamp.position);
       light.color.copy(lamp.color);
-      light.intensity = 12 * (next ? Math.min(1, (limit - lamp.dist) / (limit * 0.25)) : 1);
+      light.intensity = 12 * lampPower * (next ? Math.min(1, (limit - lamp.dist) / (limit * 0.25)) : 1);
     });
   }
 
@@ -1111,16 +1153,17 @@ export function buildTrack(def) {
     emissiveMap: tex,
     emissiveIntensity: 0.72,
   });
-  const towerMatA = isNight ? makeTowerMat(windowTexA) : null;
-  const towerMatB = isNight ? makeTowerMat(windowTexB) : null;
+  const towerMatA = isNight ? lights.equalizer(makeTowerMat(windowTexA)) : null;
+  const towerMatB = isNight ? lights.equalizer(makeTowerMat(windowTexB)) : null;
   const containerTex = isNight ? createContainerTexture() : null;
   const containerMats = isNight
     ? [0xc9382b, 0x1b6ca8, 0xd89e1a, 0x2f8f62, 0xb8bec9].map((color) => new THREE.MeshLambertMaterial({ map: containerTex, color }))
     : [];
   const neon = isNight ? createNeonSigns(def) : null;
+  if (neon) lights.signs(neon.material);
   const signHalos = [];
-  const stripeMatA = isNight ? new THREE.MeshBasicMaterial({ color: 0x00f0ff }) : null;
-  const stripeMatB = isNight ? new THREE.MeshBasicMaterial({ color: 0xff2fa8 }) : null;
+  const stripeMatA = isNight ? lights.color(new THREE.MeshBasicMaterial({ color: 0x00f0ff })) : null;
+  const stripeMatB = isNight ? lights.color(new THREE.MeshBasicMaterial({ color: 0xff2fa8 })) : null;
   const antennaMat = isNight ? new THREE.MeshStandardMaterial({ color: 0x3b455a, metalness: 0.7 }) : null;
   const beaconMat = isNight ? new THREE.MeshBasicMaterial({ color: 0xff2828 }) : null;
   if (beaconMat) beacons.push(beaconMat); // all beacons blink in sync
@@ -1159,7 +1202,7 @@ export function buildTrack(def) {
         const reach = Math.hypot(w, d) * 0.5;
         if (!isClearOfTrack(px, pz, reach + 2)) continue;
         const useA = rand() > 0.5;
-        const bldg = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), useA ? towerMatA : towerMatB);
+        const bldg = new THREE.Mesh(lights.band(new THREE.BoxGeometry(w, h, d), (placed * 5) % BANDS), useA ? towerMatA : towerMatB);
         bldg.position.set(px, py + h * 0.5 - 1.5, pz);
         bldg.rotation.y = yaw;
         group.add(bldg);
@@ -1265,8 +1308,22 @@ export function buildTrack(def) {
       rand,
     }));
   }
-  if (halos.length) group.add(createHalos(halos, 9));
-  if (signHalos.length) group.add(createHalos(signHalos, 34));
+  for (const [points, size] of [[halos, 9], [signHalos, 34]]) {
+    if (!points.length) continue;
+    const glow = createHalos(points, size);
+    lights.color(glow.material, 0.7, 1.9);
+    group.add(glow);
+  }
+
+  const storm = def.rainy ? new Storm(group, { sky: sky.userData.uniforms, lamp: hemi, rain }) : null;
+
+  if (wet) {
+    showInRoad(group);
+    // The ground itself is not in the picture, and nobody would recognize the spectators
+    const ground = new Set([roadMat, shoulderMat, curbMat, terrainMat, gridMat, checker.material, rain.material, ...poolMats.values()]);
+    group.traverse((obj) => { if (ground.has(obj.material) || obj.name === 'water') obj.layers.disable(MIRRORED); });
+    crowd.group.traverse((obj) => obj.layers.disable(MIRRORED));
+  }
 
   // Fast spatial query helper
   function query(x, z, hintIndex = null) {
@@ -1355,6 +1412,8 @@ export function buildTrack(def) {
   function dispose() {
     if (treeFactory) treeFactory.dispose();
     if (depthMap) depthMap.dispose();
+    if (lights) lights.dispose();
+    if (wet) wet.dispose();
     sun.dispose();
     group.traverse((obj) => {
       if (obj.isSkinnedMesh) obj.skeleton.dispose(); // every track has its own copy of the bones
@@ -1389,6 +1448,9 @@ export function buildTrack(def) {
     setCheer: crowd.setCheer,
     beacons,
     updateLamps,
+    lights,
+    wet,
+    storm,
     query,
     getStartSlot,
     dispose,

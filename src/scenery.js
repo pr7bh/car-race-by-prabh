@@ -344,7 +344,9 @@ export class VehicleGlow {
     const fz = Math.cos(yaw);
     const dx = cam.x - pos.x;
     const dz = cam.z - pos.z;
-    const facing = (dx * fx + dz * fz) / Math.max(1, Math.hypot(dx, dz)); // > 0: seen from the front
+    const distance = Math.hypot(dx, dz);
+    if (distance < 2) return; // seen from inside
+    const facing = (dx * fx + dz * fz) / distance; // > 0: seen from the front
     const front = facing > 0;
     const strength = Math.min(1, Math.abs(facing) * 1.4);
     const r = front ? 0.85 * strength : (brake ? 1.0 : 0.42) * strength;

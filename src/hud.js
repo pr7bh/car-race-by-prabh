@@ -215,6 +215,7 @@ export class HudController {
     this.elStandings = document.getElementById('hud-standings');
     this.elTrackName = document.getElementById('hud-track-name');
     this.elSpeedLines = document.getElementById('speed-lines');
+    this.boostLines = false; // if nothing else shows that a boost is on
     this.elImpactFlash = document.getElementById('impact-flash');
     this.minimap = new MinimapRenderer(document.getElementById('minimap-canvas'));
     this.bannerTimer = null;
@@ -271,7 +272,7 @@ export class HudController {
     this._setText('gear', this.elGear, String(gear));
     this.dial.draw(rpm, player.nitro / 100, player.boosting);
 
-    this.elSpeedLines.classList.toggle('active', player.boosting || kmh > maxKmh * 0.98);
+    this.elSpeedLines.classList.toggle('active', player.boosting ? this.boostLines : kmh > maxKmh * 0.98);
     this.elWrongWay.classList.toggle('hidden', !player.wrongWay);
 
     if (player.drifting && player.driftCombo > 5) {

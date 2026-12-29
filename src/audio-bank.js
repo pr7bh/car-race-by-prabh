@@ -54,6 +54,22 @@ export const MENU_SOUNDS = {
   start: [1.333, 1],
 };
 
+// For the slow motion
+export const SLOWMO_URL = '/audio/slowmo.mp3';
+export const SLOWMO_SOUNDS = {
+  boom: [0.07, 4.6],
+  whoosh: [4.79, 2.4], // loudest after 0.66 s
+};
+
+// Rain and thunder, only downloaded for a circuit in the rain
+export const STORM_URL = '/audio/storm.mp3';
+export const STORM_SOUNDS = {
+  thunder0: [0.07, 8.5],
+  thunder1: [8.69, 10.5],
+  thunder2: [19.31, 12.5],
+  rain: [32, 8], // loop
+};
+
 export const EFFECTS_URL = '/audio/effects.mp3';
 
 // Effects: [start, length]. The loops repeat seamlessly.

@@ -336,17 +336,21 @@ export function createBuildingWindowTexture(accent = '#00f0ff') {
 }
 
 export function createContactShadowTexture() {
-  const c = makeCanvas(128, 256);
+  const W = 64;
+  const H = 128;
+  const c = makeCanvas(W, H);
   const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(64, 128, 16, 64, 128, 108);
-  g.addColorStop(0, 'rgba(0,0,0,0.78)');
-  g.addColorStop(0.55, 'rgba(0,0,0,0.38)');
-  g.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.save();
-  ctx.scale(0.62, 1.0);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 206, 256);
-  ctx.restore();
+  const image = ctx.createImageData(W, H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      // Meters from the outline of a car on a plane of about 3 x 5.5 m: dark below it, gone half a meter further
+      const dx = Math.max(0, Math.abs((x + 0.5) / W - 0.5) * 2.95 - 0.62);
+      const dy = Math.max(0, Math.abs((y + 0.5) / H - 0.5) * 5.5 - 1.92);
+      const t = Math.min(1, Math.hypot(dx, dy) / 0.8);
+      image.data[(y * W + x) * 4 + 3] = 255 * (1 - t * t * (3 - 2 * t));
+    }
+  }
+  ctx.putImageData(image, 0, 0);
   return new THREE.CanvasTexture(c);
 }
 

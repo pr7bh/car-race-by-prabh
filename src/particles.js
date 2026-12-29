@@ -31,6 +31,28 @@ function commit(attribute, count) {
   attribute.needsUpdate = true;
 }
 
+// A torn piece of sheet metal: a crooked, bent plate
+function createShardGeometry() {
+  const at = [[-0.16, 0, -0.17], [0.12, 0.02, -0.19], [0.17, 0.05, 0.04], [0.05, -0.02, 0.2], [-0.13, 0.04, 0.13]];
+  const flat = [];
+  const thick = 0.022;
+  const push = (...corners) => corners.forEach((p) => flat.push(...p));
+  const top = at.map(([x, y, z]) => [x, y + thick, z]);
+  const bottom = at.map(([x, y, z]) => [x, y - thick, z]);
+  for (let i = 1; i < at.length - 1; i++) {
+    push(top[0], top[i + 1], top[i]);
+    push(bottom[0], bottom[i], bottom[i + 1]);
+  }
+  at.forEach((_, i) => {
+    const n = (i + 1) % at.length;
+    push(top[i], top[n], bottom[n], top[i], bottom[n], bottom[i]);
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(flat), 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 export class EffectsManager {
   constructor(scene) {
     this.scene = scene;
@@ -69,7 +91,7 @@ export class EffectsManager {
     this.pMesh = makePool(scene, pGeo, pMat, MAX_P, { colored: true, renderOrder: 4 });
 
     // 3D tumbling crash debris pool (metallic/painted shards with gravity & bounce!)
-    const MAX_D = 64;
+    const MAX_D = 110;
     this.debris = [];
     for (let i = 0; i < MAX_D; i++) {
       this.debris.push({
@@ -81,6 +103,8 @@ export class EffectsManager {
         vx: 0, vy: 0, vz: 0,
         rx: 0, ry: 0, rz: 0,
         scale: 1,
+        long: 1,
+        thick: 1,
         color: 0xd93025,
         groundY: 0,
       });
@@ -88,7 +112,7 @@ export class EffectsManager {
     this.dCursor = 0;
     this.dMesh = makePool(
       scene,
-      new THREE.BoxGeometry(0.28, 0.08, 0.36),
+      createShardGeometry(),
       new THREE.MeshStandardMaterial({ metalness: 0.6, roughness: 0.35 }),
       MAX_D,
       { colored: true }
@@ -122,7 +146,7 @@ export class EffectsManager {
 
     // Skid mark pool (flat dark quads aligned to asphalt)
     this.maxSkids = 260;
-    const sGeo = new THREE.PlaneGeometry(0.46, 1.35);
+    const sGeo = new THREE.PlaneGeometry(0.34, 1);
     sGeo.rotateX(-Math.PI / 2);
     this.sMesh = makePool(
       scene,
@@ -200,11 +224,15 @@ export class EffectsManager {
       d.rx = (Math.random() - 0.5) * 14;
       d.ry = (Math.random() - 0.5) * 14;
       d.rz = (Math.random() - 0.5) * 14;
-      d.color = i % 3 === 0 ? 0xffc400 : i % 2 === 0 ? colorA : colorB;
+      // Paint of both cars, dark plastic, glass and a few indicators
+      const kind = Math.random();
+      d.color = kind < 0.32 ? colorA : kind < 0.56 ? colorB : kind < 0.76 ? 0x14171d : kind < 0.93 ? 0xc9ebff : 0xffa012;
       d.x = x + (Math.random() - 0.5) * 0.8;
       d.y = y + 0.65;
       d.z = z + (Math.random() - 0.5) * 0.8;
-      d.scale = 0.6 + Math.random() * 1.1;
+      d.scale = kind < 0.76 ? 0.35 + Math.random() ** 3 * 1.5 : 0.25 + Math.random() * 0.35; // many small pieces, few large ones
+      d.long = 0.7 + Math.random() * 1.6;
+      d.thick = 0.5 + Math.random();
     }
     this.emitSparkBurst(x, y, z, 16);
     // Dark impact smoke puff
@@ -268,10 +296,11 @@ export class EffectsManager {
     }
   }
 
-  addSkid(x, y, z, yaw) {
-    _obj.position.set(x, y + 0.075, z);
+  // A mark of this length that ends here. `yaw`: the way the tire has come.
+  addSkid(x, y, z, yaw, length) {
+    _obj.position.set(x - Math.sin(yaw) * length * 0.5, y + 0.06, z - Math.cos(yaw) * length * 0.5);
     _obj.rotation.set(0, yaw, 0);
-    _obj.scale.setScalar(1);
+    _obj.scale.set(1, 1, length);
     _obj.updateMatrix();
     this.sMesh.setMatrixAt(this.sCursor, _obj.matrix);
     this.sCursor = (this.sCursor + 1) % this.maxSkids;
@@ -363,7 +392,7 @@ export class EffectsManager {
       d.az += d.rz * dt;
       _obj.position.set(d.x, d.y, d.z);
       _obj.rotation.set(d.ax, d.ay, d.az);
-      _obj.scale.set(d.scale, d.scale, d.scale * 1.2);
+      _obj.scale.set(d.scale, d.scale * d.thick, d.scale * d.long);
       _obj.updateMatrix();
       this.dMesh.setMatrixAt(n, _obj.matrix);
       this.dMesh.setColorAt(n, _color.setHex(d.color));

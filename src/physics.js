@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { roll } from './wheels.js';
 
+const HEAVY = 22; // m/s straight into a wall or another car: a heavy crash
+
 export function createRacerState({ id, name, isPlayer, spec, color, stripe, slot, mesh, startLap = 1 }) {
   return {
     id,
@@ -218,8 +220,13 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
       racer.vz *= 0.88;
       if (racer.wallHitCooldown <= 0 && vn > 3.5) {
         racer.wallHitCooldown = 0.2;
-        if (effects) effects.emitSparkBurst(racer.pos.x, racer.pos.y, racer.pos.z, 9);
-        if (racer.isPlayer && onImpact) onImpact(Math.min(1, vn / 24));
+        if (effects) {
+          const x = racer.pos.x + q.right.x * sign * 1.2;
+          const z = racer.pos.z + q.right.z * sign * 1.2;
+          if (vn > HEAVY) effects.emitDebrisBurst(x, racer.pos.y, z, racer.color, racer.color, 24);
+          else effects.emitSparkBurst(x, racer.pos.y, z, 9);
+        }
+        if (racer.isPlayer && onImpact) onImpact(Math.min(1, vn / 24), vn > HEAVY);
       }
     }
   }
@@ -289,14 +296,11 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
       if (!racer.offRoad && racer.drifting) {
         racer.skidAccum += dt;
         if (racer.skidAccum >= 0.04) {
+          const way = Math.atan2(racer.vx, racer.vz);
+          const length = racer.speed * racer.skidAccum * 1.06;
           racer.skidAccum = 0;
           for (const side of [-1, 1]) {
-            effects.addSkid(
-              rearX + nrx * side * 0.98,
-              racer.pos.y,
-              rearZ + nrz * side * 0.98,
-              racer.yaw
-            );
+            effects.addSkid(rearX + nrx * side * 0.8, racer.pos.y, rearZ + nrz * side * 0.8, way, length);
           }
         }
       }
@@ -327,15 +331,7 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
   racer.braking = controls.brake > 0 || isDriftingInput;
   m.tailMat.color.setHex(racer.braking ? 0xff2222 : 0x700c0c);
 
-  const flameOn = racer.boosting;
-  m.flameL.visible = flameOn;
-  m.flameR.visible = flameOn;
-  if (flameOn) {
-    const fl = 0.8 + Math.random() * 0.55;
-    m.flameL.scale.set(1, 1, fl);
-    m.flameR.scale.set(1, 1, fl);
-    m.flameMat.color.setHex(Math.random() > 0.35 ? 0x00e5ff : 0x62f8ff);
-  }
+  m.burn(racer.boosting, dt);
 
   // Lap & progress tracking (only advance if crossing forward after passing > 65% of lap)
   let crossedLap = false;
@@ -407,7 +403,7 @@ export function resolveCarCollisions(racers, effects, onPlayerImpact) {
               effects.emitSparkBurst((a.pos.x + b.pos.x) * 0.5, a.pos.y + 0.5, (a.pos.z + b.pos.z) * 0.5, 6);
             }
             if ((a.isPlayer || b.isPlayer) && onPlayerImpact) {
-              onPlayerImpact(Math.min(1, imp / 16));
+              onPlayerImpact(Math.min(1, imp / 16), -rel > HEAVY, a.isPlayer ? b : a);
             }
           }
         }

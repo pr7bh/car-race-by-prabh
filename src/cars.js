@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getCarTemplate } from './assets.js';
 import { mergeMeshes } from './batching.js';
+import { createNitro } from './nitro.js';
 import { createWheels, WHEELS } from './wheels.js';
 import {
   createCarbonTexture,
@@ -230,13 +231,14 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
     new THREE.MeshBasicMaterial({ map: sharedShadowTex, transparent: true, opacity: 0.78, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.095;
+  shadow.position.y = 0.04;
   shadow.renderOrder = 1;
   root.add(shadow);
 
   // Optional soft feathered night underglow (no hard rectangular edge!)
+  let glow = null;
   if (underglow) {
-    const glow = new THREE.Mesh(
+    glow = new THREE.Mesh(
       new THREE.PlaneGeometry(2.65, 5.2),
       new THREE.MeshBasicMaterial({
         map: sharedUnderglowTex,
@@ -324,46 +326,15 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
     }
   }
 
-  // Dual-layer Nitro exhaust flames positioned at the Ferrari's rear center exhaust exit (-Z)
-  const outerGeo = new THREE.ConeGeometry(0.18, 1.85, 10);
-  outerGeo.rotateX(-Math.PI / 2);
-  outerGeo.translate(0, 0, -0.92);
-  const innerGeo = new THREE.ConeGeometry(0.095, 1.2, 8);
-  innerGeo.rotateX(-Math.PI / 2);
-  innerGeo.translate(0, 0, -0.6);
-  const flameMat = new THREE.MeshBasicMaterial({
-    color: 0x00d8ff,
-    transparent: true,
-    opacity: 0.9,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const coreMat = new THREE.MeshBasicMaterial({
-    color: 0xe8fdff,
-    transparent: true,
-    opacity: 0.98,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const makeFlame = (x) => {
-    const g = new THREE.Group();
-    g.position.set(x, 0.34, -2.42);
-    g.add(new THREE.Mesh(outerGeo, flameMat));
-    g.add(new THREE.Mesh(innerGeo, coreMat));
-    g.visible = false;
-    return g;
-  };
-  const flameL = makeFlame(-0.18);
-  const flameR = makeFlame(0.18);
-  body.add(flameL, flameR);
+  // From the middle exhaust
+  const burn = createNitro(body, root, { aside: 0.18, height: 0.34, back: 2.42 });
 
   return {
     root,
     body,
     tailMat,
-    flameL,
-    flameR,
-    flameMat,
+    burn,
+    underglow: glow?.material,
     turnWheels: wheels.turn,
     wheelRadius: WHEELS.viper.front[2] * VIPER_SCALE,
     spokes: WHEELS.viper.spokes,
@@ -390,8 +361,9 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
   shadow.position.y = 0.04;
   root.add(shadow);
 
+  let glow = null;
   if (underglow) {
-    const glow = new THREE.Mesh(
+    glow = new THREE.Mesh(
       new THREE.PlaneGeometry(2.65, 5.2),
       new THREE.MeshBasicMaterial({
         map: sharedUnderglowTex,
@@ -461,8 +433,8 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
 
   // Subtle rear brake bar overlay for Porsche so braking flares clearly!
   if (carId === 'apex911') {
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.09, 0.08), tailMat);
-    bar.position.set(0, 0.82, -2.26);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.05, 0.06), tailMat);
+    bar.position.set(0, 0.82, -2.24);
     body.add(bar);
   }
 
@@ -493,37 +465,14 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
     }
   }
 
-  const outerGeo = new THREE.ConeGeometry(0.18, 1.85, 10);
-  outerGeo.rotateX(-Math.PI / 2);
-  outerGeo.translate(0, 0, -0.92);
-  const innerGeo = new THREE.ConeGeometry(0.095, 1.2, 8);
-  innerGeo.rotateX(-Math.PI / 2);
-  innerGeo.translate(0, 0, -0.6);
-  const flameMat = new THREE.MeshBasicMaterial({
-    color: 0x00d8ff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false,
-  });
-  const coreMat = new THREE.MeshBasicMaterial({
-    color: 0xe8fdff, transparent: true, opacity: 0.98, blending: THREE.AdditiveBlending, depthWrite: false,
-  });
-  const makeFlame = (x) => {
-    const g = new THREE.Group();
-    g.position.set(x, 0.34, -2.38);
-    g.add(new THREE.Mesh(outerGeo, flameMat));
-    g.add(new THREE.Mesh(innerGeo, coreMat));
-    g.visible = false;
-    return g;
-  };
-  const flameL = makeFlame(-0.32);
-  const flameR = makeFlame(0.32);
-  body.add(flameL, flameR);
+  const burn = createNitro(body, root, { aside: 0.32, height: 0.34, back: 2.38 });
 
   return {
     root,
     body,
     tailMat,
-    flameL,
-    flameR,
-    flameMat,
+    burn,
+    underglow: glow?.material,
     turnWheels: wheels.turn,
     wheelRadius: prototype.fit.wheelRadius,
     spokes: WHEELS[carId].spokes,
@@ -596,8 +545,9 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
   root.add(shadow);
 
   // Subtle underbody neon on night circuit
+  let glow = null;
   if (underglow) {
-    const glow = new THREE.Mesh(
+    glow = new THREE.Mesh(
       new THREE.PlaneGeometry(2.15, 4.15),
       new THREE.MeshBasicMaterial({
         color: stripeHex === 0x151820 ? colorHex : stripeHex,
@@ -774,38 +724,7 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
     body.add(pipe);
   }
 
-  // Dual-layer Nitro exhaust flames (outer cyan aura + hot white core)
-  const outerGeo = new THREE.ConeGeometry(0.21, 1.85, 10);
-  outerGeo.rotateX(-Math.PI / 2);
-  outerGeo.translate(0, 0, -0.92);
-  const innerGeo = new THREE.ConeGeometry(0.11, 1.25, 8);
-  innerGeo.rotateX(-Math.PI / 2);
-  innerGeo.translate(0, 0, -0.62);
-  const flameMat = new THREE.MeshBasicMaterial({
-    color: 0x00d8ff,
-    transparent: true,
-    opacity: 0.86,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const coreMat = new THREE.MeshBasicMaterial({
-    color: 0xe6fcff,
-    transparent: true,
-    opacity: 0.96,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const makeFlame = (x) => {
-    const g = new THREE.Group();
-    g.position.set(x, 0.36, -2.44);
-    g.add(new THREE.Mesh(outerGeo, flameMat));
-    g.add(new THREE.Mesh(innerGeo, coreMat));
-    g.visible = false;
-    return g;
-  };
-  const flameL = makeFlame(-0.43);
-  const flameR = makeFlame(0.43);
-  body.add(flameL, flameR);
+  const burn = createNitro(body, root, { aside: 0.43, height: 0.36, back: 2.44 });
 
   // Realistic Wheels (rubber tire + deep forged rim + 5 twin spokes + steel rotor + red Brembo caliper!)
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x12141a, roughness: 0.86 });
@@ -866,9 +785,8 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
     root,
     body,
     tailMat,
-    flameL,
-    flameR,
-    flameMat,
+    burn,
+    underglow: glow?.material,
     turnWheels(rolled, steer) {
       for (const wheel of wheels) wheel.rotation.x = rolled;
       for (const pivot of frontPivots) pivot.rotation.y = steer;

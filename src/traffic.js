@@ -318,10 +318,10 @@ export function createTrafficMesh(type, colorHex, { nightMode = false } = {}) {
   body.position.y = ROAD_HEIGHT;
   root.add(body);
 
-  // Soft oval contact shadow raised cleanly above asphalt to eliminate Z-fighting flicker
+  // Soft contact shadow right on the asphalt, any higher and it would hide the bottom of the tires
   const shadow = new THREE.Mesh(proto.shadowGeo, shadowMat);
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.095;
+  shadow.position.y = ROAD_HEIGHT + 0.04;
   shadow.renderOrder = 1;
   root.add(shadow);
 
@@ -458,6 +458,7 @@ export function stepTraffic(traffic, track, dt, effects) {
       const q = track.query(v.pos.x, v.pos.z, v.sIdx);
       v.sIdx = q.index;
       v.t = q.t;
+      v.pos.y += (v.vx * q.tangent.x + v.vz * q.tangent.z) * q.tangent.y * dt; // up and down the hills
       v.pos.y = THREE.MathUtils.lerp(v.pos.y, q.elevation, Math.min(1, dt * 16));
       const limit = track.barrierOffset - v.type.width * 0.55;
       if (q.absLateral > limit) {
@@ -494,14 +495,24 @@ export function stepTraffic(traffic, track, dt, effects) {
             opacity: 0.45,
           });
         }
-        if (spd > 6 && Math.random() > 0.55) {
-          effects.addSkid(v.pos.x, v.pos.y, v.pos.z, v.yaw);
+        v.skidAccum = spd > 6 ? (v.skidAccum || 0) + dt : 0;
+        if (v.skidAccum >= 0.06) {
+          const aside = v.type.width * 0.38;
+          for (const side of [-aside, aside]) {
+            effects.addSkid(v.pos.x + Math.cos(v.yaw) * side, v.pos.y, v.pos.z - Math.sin(v.yaw) * side, Math.atan2(v.vx, v.vz), spd * v.skidAccum * 1.06);
+          }
+          v.skidAccum = 0;
         }
       }
 
       v.mesh.root.position.copy(v.pos);
-      v.mesh.root.rotation.y = v.yaw;
+      // It lies on the slope of the road, whichever way it points
+      const { x, y, z } = q.tangent;
+      const fx = Math.sin(v.yaw);
+      const fz = Math.cos(v.yaw);
+      v.mesh.root.rotation.set(-(fx * x + fz * z) * y, v.yaw, (fz * x - fx * z) * y, 'YXZ');
       v.mesh.body.rotation.z = v.roll;
+      v.mesh.body.position.y = ROAD_HEIGHT + Math.abs(Math.sin(v.roll)) * v.type.width * 0.5; // it tips over its outer wheels
       v.mesh.wheels.forEach((w) => { w.rotation.x = v.wheelSpin; });
       v.mesh.tailMat.color.setHex(0xff2222);
       v.mesh.hazardMat.color.setHex(hazardBlink ? 0xffaa00 : 0x3b2400);
@@ -516,6 +527,7 @@ export function stepTraffic(traffic, track, dt, effects) {
         v.vz = 0;
         v.speed = v.baseSpeed * 0.7;
         v.mesh.body.rotation.z = 0;
+        v.mesh.body.position.y = ROAD_HEIGHT;
         v.mesh.hazardMat.color.setHex(0x3b2400);
         v.t = (v.t + 0.16) % 1;
         const ni = Math.floor(v.t * n) % n;
@@ -676,11 +688,11 @@ export function resolveTrafficInteractions(racers, traffic, effects, onPlayerCra
               (r.pos.z + v.pos.z) * 0.5,
               v.color,
               r.color,
-              isHeavy ? 18 : 10
+              isHeavy ? 36 : 16
             );
           }
           if (r.isPlayer && onPlayerCrash) {
-            onPlayerCrash(strength, isHeavy, v.type.label);
+            onPlayerCrash(strength, isHeavy, v.type.label, v);
           }
         }
       } else if (

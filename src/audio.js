@@ -1,4 +1,4 @@
-import { EFFECTS, EFFECTS_URL, ENGINES, MENU_SOUNDS, MENU_URL } from './audio-bank.js';
+import { EFFECTS, EFFECTS_URL, ENGINES, MENU_SOUNDS, MENU_URL, SLOWMO_SOUNDS, SLOWMO_URL, STORM_SOUNDS, STORM_URL } from './audio-bank.js';
 import { gearFor, revsIn } from './gearbox.js';
 import { Music } from './music.js';
 
@@ -12,6 +12,9 @@ const PASS_PEAK = 1.55; // seconds into the "pass" recording at which the car is
 const HEARING_RANGE = 75; // how far away rivals can be heard
 const MASTER_LEVEL = 0.9;
 const MENU_LEVELS = { move: 0.6, choose: 0.7, back: 0.7, start: 0.55 };
+const THUNDER_LEVELS = [1, 0.85, 0.6]; // close to far away
+const MUFFLED = 420; // Hz, only what is lower than this is left in slow motion
+const CLEAR = 0.42; // of the sample rate, otherwise. The filter starts to ring if this comes close to a half.
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -28,6 +31,17 @@ function glide(param, value, tau, time) {
   param.goal = value;
   param.setTargetAtTime(value, time, tau);
 }
+
+function download(url) {
+  return fetch(url).then((r) => {
+    if (!r.ok) throw new Error(`${r.status} for ${url}`);
+    return r.arrayBuffer();
+  });
+}
+
+// Needs no permission to play sound, unlike the context that will play it
+const decode = (file) => new OfflineAudioContext(1, 1, 44100).decodeAudioData(file);
+const sorry = (err) => console.warn('Sound not available:', err.message);
 
 // Engine speed and gear changes derived from the car's speed. `rpm` runs from 0 to 1 (redline).
 class Drivetrain {
@@ -144,6 +158,10 @@ export class SoundEngine {
     this.files = null; // downloads in progress, by name
     this.effects = null; // decoded effects
     this.menuSounds = null; // decoded sounds of the menus
+    this.stormSounds = null; // decoded rain and thunder
+    this.slowmoSounds = null;
+    this.pace = 1; // how fast time goes by
+    this.deep = 1; // and what that does to the pitch
     this.click = 0; // which of the four clicks of a moving highlight was last
     this.engines = {}; // decoded engines by car id
     this.voices = new Map(); // racer -> EngineVoice
@@ -173,16 +191,16 @@ export class SoundEngine {
   // Download everything in the background. Until it arrives the game is simply quiet.
   preload() {
     if (this.files) return;
-    const get = (url) => fetch(url).then((r) => {
-      if (!r.ok) throw new Error(`${r.status} for ${url}`);
-      return r.arrayBuffer();
-    });
-    this.files = { effects: get(EFFECTS_URL) };
-    for (const id in ENGINES) this.files[id] = get(ENGINES[id].url);
-    for (const name in this.files) this.files[name].catch((err) => console.warn('Sound not available:', err.message));
+    this.files = { effects: download(EFFECTS_URL), slowmo: download(SLOWMO_URL) };
+    for (const id in ENGINES) this.files[id] = download(ENGINES[id].url);
+    for (const name in this.files) this.files[name].catch(sorry);
     // Decoded right away, so that even the first click can be heard
-    get(MENU_URL).then((file) => new OfflineAudioContext(1, 1, 44100).decodeAudioData(file))
-      .then((buffer) => { this.menuSounds = buffer; }, (err) => console.warn('Sound not available:', err.message));
+    download(MENU_URL).then(decode).then((buffer) => { this.menuSounds = buffer; }, sorry);
+  }
+
+  // Called for a circuit in the rain
+  preloadStorm() {
+    this.storm ??= download(STORM_URL).then(decode).then((buffer) => { this.stormSounds = buffer; }, sorry);
   }
 
   // Browsers only allow sound after a click, tap or key press
@@ -206,14 +224,20 @@ export class SoundEngine {
     this.output.release.value = 0.16;
     this.master = this.ctx.createGain();
     this.master.gain.value = this.muted ? 0 : MASTER_LEVEL;
-    this.output.connect(this.master).connect(this.ctx.destination);
+    this.veil = this.ctx.createBiquadFilter(); // muffles everything in slow motion
+    this.veil.type = 'lowpass';
+    this.veil.Q.value = 0.4;
+    this.veil.frequency.value = this.ctx.sampleRate * CLEAR;
+    this.output.connect(this.master).connect(this.veil).connect(this.ctx.destination);
     this.music.connect(this.ctx, this.master);
 
     this.preload();
     this.ready = Promise.allSettled(
       Object.entries(this.files).map(async ([name, file]) => {
         const buffer = await this.ctx.decodeAudioData(await file);
-        if (name === 'effects') {
+        if (name === 'slowmo') {
+          this.slowmoSounds = buffer;
+        } else if (name === 'effects') {
           this.effects = buffer;
           for (const loop of ['skid', 'nitroLoop', 'curb', 'gravel', 'wind', 'crowd']) this.#startLoop(loop);
         } else {
@@ -234,10 +258,9 @@ export class SoundEngine {
     return this.muted;
   }
 
-  #startLoop(name) {
-    const [start, length] = EFFECTS[name];
+  #startLoop(name, buffer = this.effects, [start, length] = EFFECTS[name]) {
     const source = this.ctx.createBufferSource();
-    source.buffer = this.effects;
+    source.buffer = buffer;
     source.loop = true;
     source.loopStart = start;
     source.loopEnd = start + length;
@@ -253,15 +276,17 @@ export class SoundEngine {
     if (!loop) return;
     const t = this.ctx.currentTime;
     glide(loop.gain, volume < 0.002 ? 0 : volume, tau, t);
-    if (volume > 0) glide(loop.rate, rate, 0.08, t);
+    if (volume > 0) glide(loop.rate, rate * this.deep, 0.08, t);
   }
 
   // Play a recording once
-  #play(name, volume, options) {
-    if (!this.effects || this.muted) return;
-    const { source, gain } = this.#shot(this.effects, EFFECTS[name], volume, options);
-    this.shots.add(gain);
-    source.onended = () => this.shots.delete(gain);
+  #play(name, volume, options, buffer = this.effects, part = EFFECTS[name]) {
+    if (!buffer || this.muted) return;
+    const rate = options?.rate ?? 1;
+    const { source, gain } = this.#shot(buffer, part, volume, { ...options, rate: rate * this.deep });
+    const shot = { gain, speed: source.playbackRate, rate };
+    this.shots.add(shot);
+    source.onended = () => this.shots.delete(shot);
   }
 
   #shot(buffer, [start, length], volume, { rate = 1, delay = 0, from = 0, pan = 0, panTo = pan, panTime = 0 } = {}) {
@@ -318,8 +343,8 @@ export class SoundEngine {
   }
 
   // Called every frame on the grid and while racing.
-  // `racing`: cars are in gear, `crowd`: 0..1, how close the grandstands at the start line are
-  update(dt, { racing, player, throttle, racers, traffic, camera, crowd }) {
+  // `racing`: cars are in gear, `crowd`: 0..1, how close the grandstands at the start line are, `rain`: 0..1
+  update(dt, { racing, player, throttle, racers, traffic, camera, crowd, rain = 0 }) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     this.active = true;
@@ -336,7 +361,7 @@ export class SoundEngine {
     if (voice) {
       const { drive } = voice;
       const shifted = drive.update(dt, ratio, throttle, racing, player.boosting);
-      voice.update(t, racing ? 0.75 : 0.5);
+      voice.update(t, racing ? 0.75 : 0.5, this.deep);
       if (shifted > 0 && throttle > 0.4) this.#backfire(1, 0.4);
       if (racing && this.lastThrottle > 0.6 && throttle < 0.15 && drive.rpm > 0.6) this.#backfire(2 + Math.floor(Math.random() * 3), 0.45);
       if (!racing && this.lastThrottle > 0.6 && throttle < 0.15 && drive.rpm > 0.6) this.#backfire(2, 0.35);
@@ -361,7 +386,7 @@ export class SoundEngine {
       const away = ((Math.sin(r.yaw) * pace - Math.sin(player.yaw) * player.forwardSpeed) * dx + (Math.cos(r.yaw) * pace - Math.cos(player.yaw) * player.forwardSpeed) * dz) / distance;
       const doppler = clamp(343 / (343 + away), 0.82, 1.22);
       const pan = clamp((dx * right.x + dz * right.z) / distance, -1, 1) * 0.8;
-      other.update(t, (0.55 * near) / (1 + (distance / 13) ** 2), doppler, pan);
+      other.update(t, (0.55 * near) / (1 + (distance / 13) ** 2), doppler * this.deep, pan);
     });
 
     if (racing) {
@@ -379,13 +404,24 @@ export class SoundEngine {
       this.#loop('wind', 0.42 * ratio * ratio, 0.15, 0.8 + ratio * 0.35);
       if (player.boosting) {
         // The boost can flicker when the bottle is almost empty
-        if (t - this.lastBoostAt > 0.8) this.#play('nitro', 0.6);
+        if (t - this.lastBoostAt > 0.8) {
+          this.#play('nitro', 0.7);
+          this.#play('pop1', 0.9, { rate: 0.36 }); // a bang you can feel
+        }
         this.lastBoostAt = t;
       }
       this.#loop('nitroLoop', player.boosting ? 0.42 : 0, player.boosting ? 0.25 : 0.12, 0.95 + ratio * 0.2);
       this.#passTraffic(player, traffic, t);
     }
     this.#loop('crowd', (racing ? 0.32 : 0.3) * crowd, 0.5);
+    if (this.stormSounds && !this.loops.rain) this.#startLoop('rain', this.stormSounds, STORM_SOUNDS.rain);
+    this.#loop('rain', 0.5 * rain, 0.5);
+  }
+
+  // `kind`: 0 (right behind the houses) to 2 (far away)
+  playThunder(kind, pan = 0) {
+    if (!this.ctx || !this.active) return;
+    this.#play('thunder', THUNDER_LEVELS[kind], { rate: 0.92 + Math.random() * 0.14, pan }, this.stormSounds, STORM_SOUNDS[`thunder${kind}`]);
   }
 
   // Everyday traffic is only heard when it rushes past. The sound starts early enough
@@ -411,8 +447,25 @@ export class SoundEngine {
     }
   }
 
-  // Everything but the music off, for menus, pause and replay
-  silence(tau = 0.08) {
+  // Slow motion: 1 is normal speed. Everything gets deep and muffled.
+  setPace(pace) {
+    if (!this.ctx || pace === this.pace) return;
+    this.pace = pace;
+    this.deep = 0.38 + 0.62 * pace;
+    const t = this.ctx.currentTime;
+    glide(this.veil.frequency, MUFFLED * ((this.ctx.sampleRate * CLEAR) / MUFFLED) ** pace, 0.05, t);
+    for (const { speed, rate } of this.shots) glide(speed, rate * this.deep, 0.05, t);
+  }
+
+  // Time slows down with a boom, and comes back with a whoosh after `length` seconds
+  playSlowdown(length) {
+    if (!this.ctx || !this.slowmoSounds || this.muted) return;
+    this.#shot(this.slowmoSounds, SLOWMO_SOUNDS.boom, 0.9);
+    this.#shot(this.slowmoSounds, SLOWMO_SOUNDS.whoosh, 0.5, { delay: Math.max(0, length - 0.66) });
+  }
+
+  // Everything but the music off, for menus, pause and replay. `ringing`: sounds that play once may go on.
+  silence(tau = 0.08, ringing = false) {
     this.active = false;
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
@@ -422,7 +475,7 @@ export class SoundEngine {
     }
     this.loops.crowd?.gain.cancelScheduledValues(t);
     for (const name in this.loops) this.#loop(name, 0, tau);
-    for (const shot of this.shots) shot.setTargetAtTime(0, t, 0.15);
+    if (!ringing) for (const { gain } of this.shots) gain.setTargetAtTime(0, t, 0.15);
     this.wasDrifting = 0;
     this.lastThrottle = 0;
   }
@@ -518,6 +571,12 @@ export class SoundEngine {
     if (!this.ctx) return;
     this.#play('cheer', won ? 0.95 : 0.5);
     if (won) this.#play('cheer', 0.6, { rate: 0.94, delay: 2.6 });
+  }
+
+  // The engines go quiet behind the results, the crowd takes a little longer
+  endRace(won = false) {
+    if (!this.ctx) return;
+    this.silence(0.5, true);
     const crowd = this.loops.crowd?.gain;
     if (!crowd) return;
     const t = this.ctx.currentTime;

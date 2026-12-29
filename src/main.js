@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { getCarTemplate, getHDRIUrl, getLoadedHDRI, loadCarModel, loadHDRI, preloadAllGameAssets, releaseHDRI } from './assets.js';
 import { SoundEngine } from './audio.js';
+import { Beat } from './beat.js';
 import { AI_COLORS, CAR_SPECS, createCarMesh } from './cars.js';
 import { setupFullscreen } from './fullscreen.js';
 import { formatTime, HudController, ordinal } from './hud.js';
+import { Lens } from './lens.js';
 import { EffectsManager } from './particles.js';
 import { AdaptiveResolution } from './perf.js';
 import {
@@ -18,8 +20,11 @@ import { buildTrack, TRACK_DEFS } from './tracks.js';
 import { LITE, VehicleGlow } from './scenery.js';
 import { loadCity, Showroom } from './showroom.js';
 import { createSkyEnvironment, sceneTime } from './sky.js';
+import { SlowMotion } from './slowmo.js';
 import { createEnvTexture } from './textures.js';
+import { LightTrails } from './trails.js';
 import { resolveTrafficInteractions, spawnTraffic, stepTraffic } from './traffic.js';
+import { MIRRORED, showInRoad } from './wetroad.js';
 import { ROAD_HEIGHT, roll } from './wheels.js';
 
 const STORAGE_KEY = 'apex_gt_records_v1';
@@ -77,12 +82,18 @@ class RacingGame {
     this._shadowX = new THREE.Vector3();
     this._shadowY = new THREE.Vector3();
     this.camBank = 0;
+    this.fov = 64; // of the driving camera, before anything special
     this.smoothDt = 1 / 60;
+    this.clock = 0; // seconds of moving scenery, slower in slow motion
 
     this.audio = new SoundEngine();
     this.effects = new EffectsManager(this.scene);
     this.vehicleGlow = new VehicleGlow(this.scene);
+    this.trails = new LightTrails(this.scene, 4);
+    this.beat = new Beat();
+    for (const shining of [this.vehicleGlow.points, this.trails.mesh, this.effects.pMesh]) shining.layers.enable(MIRRORED);
     this.hud = new HudController();
+    this.hud.boostLines = this.reducedMotion;
     this.records = loadRecords();
     this.leaderboard = loadLeaderboard();
     this.replayFrames = [];
@@ -99,6 +110,10 @@ class RacingGame {
     this.traffic = [];
     this.camModeIdx = 0;
     this.hitStopTimer = 0;
+    this.slowmo = new SlowMotion();
+    this.lens = new Lens(LITE);
+    this.rush = 0; // 0..1 while a boost is on
+    this.kick = 0; // 1 when it starts, gone a moment later
     this.celebrating = false;
     this.fireworkTimer = 0;
 
@@ -113,6 +128,7 @@ class RacingGame {
     this.camShake = 0;
     this.camPos = new THREE.Vector3();
     this.camLook = new THREE.Vector3();
+    this.camCar = new THREE.Vector3(); // where the player was one frame ago
     this.menuOrbitAngle = 0;
     this.showroom = null; // the scene behind the menu
     this.revTime = 0; // engine of the car picked in the garage
@@ -130,6 +146,7 @@ class RacingGame {
     this.gantryBulbs = Array.from(document.querySelectorAll('#gantry-lights .light'));
     this.pauseOverlay = document.getElementById('pause-overlay');
     this.finishOverlay = document.getElementById('finish-overlay');
+    this.cinemaEl = document.getElementById('cinema');
 
     this.buildMenuUI();
     this.bindEvents();
@@ -289,14 +306,14 @@ class RacingGame {
       if (late) this.needsWarmUp = true;
       mesh = createCarMesh(color, stripe, { carId: spec.id, addHeadlightBeam, underglow, isPlayer, sunShadow: !underglow && !LITE });
       for (const part of mesh.root.children) part.position.y += ROAD_HEIGHT;
+      showInRoad(mesh.root);
       this.carPool.set(key, mesh);
     }
     mesh.root.visible = true;
     mesh.root.rotation.set(0, 0, 0);
     mesh.body.rotation.set(0, 0, 0);
     mesh.turnWheels(0, 0);
-    mesh.flameL.visible = false;
-    mesh.flameR.visible = false;
+    mesh.burn(false, 1);
     return mesh;
   }
 
@@ -308,8 +325,13 @@ class RacingGame {
     this.warmingUp = true; // the loop pauses, so nothing forces the shaders to compile synchronously
     this.showLoadingChip();
     try {
-      await this.renderer.compileAsync(this.scene, this.camera);
-      this.drawEverythingOnce(this.scene, () => this.renderScene());
+      const { lens, renderer } = this;
+      await Promise.all([renderer.compileAsync(this.scene, this.camera), renderer.compileAsync(lens.scene, lens.camera)]);
+      this.drawEverythingOnce(this.scene, () => {
+        this.updateMirror();
+        this.renderScene();
+        lens.draw(renderer, this.camera.aspect);
+      });
     } catch (err) {
       console.warn('Shader warm-up skipped:', err);
     }
@@ -359,6 +381,7 @@ class RacingGame {
   renderScene() {
     // Direct hardware MSAA render: razor-sharp anti-aliased edges, zero bloom shimmer, ~2-3x faster FPS!
     this.renderer.render(this.scene, this.camera);
+    if (this.lens.active) this.lens.draw(this.renderer, this.camera.aspect);
   }
 
   recordKey(track = this.selectedTrackIdx, laps = this.totalLaps) {
@@ -632,7 +655,10 @@ class RacingGame {
     this.clearTraffic();
     if (!this.track || this.trafficMode === 'off') return;
     this.traffic = spawnTraffic(this.track, this.trafficMode);
-    this.traffic.forEach((v) => this.scene.add(v.mesh.root));
+    this.traffic.forEach((v) => {
+      this.scene.add(v.mesh.root);
+      showInRoad(v.mesh.root);
+    });
   }
 
   clearTrack() {
@@ -648,6 +674,7 @@ class RacingGame {
     this.racers = [];
     this.player = null;
     this.effects.clear();
+    this.trails.clear();
 
     // Restarting on the same circuit reuses it instead of rebuilding everything
     const def = TRACK_DEFS[this.selectedTrackIdx];
@@ -655,6 +682,10 @@ class RacingGame {
       this.clearTrack();
       this.track = buildTrack(def);
       this.scene.add(this.track.group);
+      if (this.track.storm) {
+        this.audio.preloadStorm();
+        this.track.storm.onThunder = (kind, pan) => this.audio.playThunder(kind, pan);
+      }
       this.scene.fog = new THREE.FogExp2(def.fogColor, def.fogDensity);
       this.scene.background = new THREE.Color(def.fogColor);
       this.renderer.toneMappingExposure = def.theme === 'night' ? 1.18 : def.theme === 'alpine' ? 1.02 : 1.04;
@@ -725,13 +756,16 @@ class RacingGame {
     const fz = Math.cos(this.player.yaw);
     this.camPos.set(this.player.pos.x - fx * 10.5, this.player.pos.y + 4.4, this.player.pos.z - fz * 10.5);
     this.camLook.set(this.player.pos.x + fx * 10, this.player.pos.y + 1.4, this.player.pos.z + fz * 10);
+    this.camCar.copy(this.player.pos);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
   }
 
-  // The starter walks onto the grid first, but nobody wants to wait for that on a restart
+  // The starter walks onto the grid first, but nobody wants to wait for that on a restart.
+  // The slow motion at the finish can be skipped as well.
   skipIntro() {
     if (this.state === 'countdown') this.countdownTimer = Math.min(this.countdownTimer, COUNTDOWN);
+    if (this.state === 'finished' && this.slowmo.on) this.slowmo.skip();
   }
 
   // `intro`: coming from the menu or on to the next circuit, with a scene change and her walk onto the grid
@@ -753,6 +787,7 @@ class RacingGame {
     this.resolution.limit(Infinity);
     await this.prepareScene(false);
     this.hideLoadingChip();
+    this.stopSlowmo();
     this.audio.silence();
 
     this.raceTime = 0;
@@ -768,7 +803,7 @@ class RacingGame {
     this.menu.hide();
     this.pauseOverlay.classList.add('hidden');
     this.finishOverlay.classList.add('hidden');
-    this.hudEl.classList.remove('hidden');
+    this.hudEl.classList.remove('hidden', 'over');
     this.countdownEl.classList.remove('hidden');
     document.getElementById('countdown-hint').style.opacity = '1';
 
@@ -796,6 +831,7 @@ class RacingGame {
     this.switching = true;
     this.audio.silence();
     await this.wipe(() => {
+      this.stopSlowmo();
       this.state = 'menu';
       this.celebrating = false;
       this.pauseOverlay.classList.add('hidden');
@@ -871,7 +907,6 @@ class RacingGame {
   handlePlayerFinish() {
     this.state = 'finished';
     document.getElementById('speed-lines').classList.remove('active');
-    this.audio.silence(0.5);
 
     const totalTime = this.player.finishTime;
     const key = this.recordKey();
@@ -943,9 +978,61 @@ class RacingGame {
         </div>`;
     }).join('');
 
+    this.hudEl.classList.add('over');
+    this.resultsDue = true;
+    if (this.reducedMotion) this.showResults();
+    else this.startSlowmo('finish', isWin ? 'Victory' : 'Finish');
+  }
+
+  showResults() {
+    if (!this.resultsDue) return;
+    this.resultsDue = false;
+    this.audio.endRace(this.celebrating);
     this.hudEl.classList.add('hidden');
     this.finishOverlay.classList.remove('hidden');
     this.finishOverlay.scrollTop = 0;
+  }
+
+  // `title`: written across the screen, `other`: the car that was hit. Returns false if there was one only just now.
+  startSlowmo(scene, title = '', other = null) {
+    if (this.reducedMotion || !this.slowmo.start(scene, this.player, this.track, [...this.racers, ...this.traffic], other)) return false;
+    document.getElementById('cinema-title').textContent = title;
+    this.audio.playSlowdown(this.slowmo.scene.hold);
+    return true;
+  }
+
+  stopSlowmo() {
+    this.slowmo.stop();
+    this.resultsDue = false;
+    this.rush = this.kick = this.lens.film = 0;
+    this.audio.setPace(1);
+    this.cinemaEl.classList.remove('on', 'titled');
+    this.hudEl.classList.remove('unseen');
+  }
+
+  // Runs in real time. Returns how fast everything else may go.
+  updateSlowmo(dt) {
+    const { slowmo, lens } = this;
+    const over = slowmo.update(dt);
+    if (this.state === 'finished') {
+      if (slowmo.left < -0.1) this.showResults();
+      if (over) {
+        // On from here around the car
+        const { x, z } = this.player.pos;
+        this.camPos.copy(this.camera.position);
+        this.menuOrbitAngle = Math.atan2(this.camPos.z - z, this.camPos.x - x);
+      }
+    }
+    lens.film = slowmo.film;
+    lens.update(dt);
+    const dark = slowmo.film > 0.35;
+    if (dark !== this.cinemaEl.classList.contains('on')) {
+      this.cinemaEl.classList.toggle('on', dark);
+      this.hudEl.classList.toggle('unseen', dark);
+    }
+    if (dark) this.cinemaEl.classList.toggle('titled', slowmo.left > 0.2);
+    this.audio.setPace(slowmo.pace);
+    return slowmo.pace;
   }
 
   updateCamera(dt) {
@@ -969,7 +1056,7 @@ class RacingGame {
       return;
     }
 
-    if (this.state === 'finished') {
+    if (this.state === 'finished' && !this.slowmo.on) {
       this.menuOrbitAngle += dt * 0.45;
       const tx = this.player.pos.x + Math.cos(this.menuOrbitAngle) * 12;
       const tz = this.player.pos.z + Math.sin(this.menuOrbitAngle) * 12;
@@ -979,6 +1066,8 @@ class RacingGame {
       this.camLook.lerp(this._tmpLook, 1 - Math.exp(-6 * dt));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 62, 1 - Math.exp(-2 * dt));
+      this.camera.updateProjectionMatrix();
       return;
     }
 
@@ -990,40 +1079,58 @@ class RacingGame {
     // Frame-rate-independent exponential smoothing (zero GC allocations!)
     const expDamp = (rate) => 1 - Math.exp(-rate * dt);
 
+    // A boost throws the car forward. Then the camera catches up, and only the world around it is pulled apart.
+    this.rush += ((this.player.boosting ? 1 : 0) - this.rush) * expDamp(this.player.boosting ? 7 : 4);
+    this.kick *= Math.exp(-dt / 0.22);
+    const rush = this.rush * (this.reducedMotion ? 0.5 : 1);
+
     let targetFov;
     if (mode === 'hood') {
       this._tmpPos.set(this.player.pos.x + fx * 0.85, this.player.pos.y + 1.62, this.player.pos.z + fz * 0.85);
       this._tmpLook.set(this.player.pos.x + fx * 28, this.player.pos.y + 1.4, this.player.pos.z + fz * 28);
-      targetFov = 70 + speedRatio * 10 + (this.player.boosting ? 7 : 0);
+      targetFov = 70 + speedRatio * 10 + rush * 11;
+      // It travels along with the car, or it would slide back between the seats at speed
+      const moved = this._tmpOff.subVectors(this.player.pos, this.camCar);
+      this.camPos.add(moved);
+      this.camLook.add(moved);
       this.camPos.lerp(this._tmpPos, expDamp(24));
       this.camLook.lerp(this._tmpLook, expDamp(24));
     } else {
       const dist = mode === 'far' ? 12.6 : 9.4;
       const height = mode === 'far' ? 5.2 : 3.85;
-      const lagDist = dist + speedRatio * 1.35 + (this.player.boosting ? 0.85 : 0);
+      const lagDist = dist + speedRatio * 1.35 + this.kick * 1.6 - rush * 2.4;
       this._tmpPos.set(this.player.pos.x - fx * lagDist, this.player.pos.y + height, this.player.pos.z - fz * lagDist);
       this._tmpLook.set(this.player.pos.x + fx * 9.5, this.player.pos.y + 1.35, this.player.pos.z + fz * 9.5);
-      targetFov = 62 + speedRatio * 11 + (this.player.boosting ? 8 : 0);
+      targetFov = 62 + speedRatio * 11 + rush * 13;
       this.camPos.lerp(this._tmpPos, expDamp(10.5));
       this.camLook.lerp(this._tmpLook, expDamp(15.0));
     }
 
+    this.camCar.copy(this.player.pos);
+
     // Smooth damped impact shake + subtle curb ripple (zero random screen vibration!)
     this.camShake = Math.max(0, this.camShake - dt * 4.0);
-    const tSec = performance.now() * 0.001;
+    const tSec = this.clock;
     const sx = this.camShake > 0.01 ? Math.sin(tSec * 42) * this.camShake * 0.28 : 0;
     const sy = this.camShake > 0.01 ? Math.cos(tSec * 36) * this.camShake * 0.20 : 0;
     const curbVib = this.player.onCurb && this.player.speed > 14 ? Math.sin(tSec * 48) * 0.012 : 0;
 
-    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy + curbVib, this.camPos.z);
-    this.camera.lookAt(this.camLook);
+    this.fov = THREE.MathUtils.lerp(this.fov, targetFov, expDamp(7));
+    let nextFov = this.fov;
+    const eye = this._tmpPos.copy(this.camPos);
+    const look = this._tmpLook.copy(this.camLook);
+    if (this.slowmo.on) {
+      nextFov = this.slowmo.swing(eye, look, nextFov, { player: this.player, track: this.track, aspect: this.camera.aspect, inside: mode === 'hood' });
+    }
+    this.camera.position.set(eye.x + sx, eye.y + sy + curbVib, eye.z);
+    this.camera.lookAt(look);
+    if (this.state === 'finished') this.camLook.copy(look); // where the view behind the results goes on
 
     // Smoothly damped cornering bank/roll (never snaps frame-to-frame!)
     const targetBank = THREE.MathUtils.clamp(-this.player.lateralSpeed * 0.0018, -0.042, 0.042);
     this.camBank = THREE.MathUtils.lerp(this.camBank, targetBank, expDamp(8));
     this.camera.rotation.z += this.camBank;
 
-    const nextFov = THREE.MathUtils.lerp(this.camera.fov, targetFov, expDamp(7));
     if (Math.abs(nextFov - this.camera.fov) > 0.02) {
       this.camera.fov = nextFov;
       this.camera.updateProjectionMatrix();
@@ -1055,6 +1162,7 @@ class RacingGame {
     cue.camera = this.camera;
     // The grandstands stand along the start line
     cue.crowd = 1 - THREE.MathUtils.smoothstep(this.player.pos.distanceTo(this.track.samples[0].point), 60, 260);
+    cue.rain = this.track.rain ? 1 : 0;
     this.audio.update(dt, cue);
   }
 
@@ -1074,6 +1182,7 @@ class RacingGame {
     cue.traffic = [];
     cue.camera = this.showroom.camera;
     cue.crowd = 0;
+    cue.rain = 0;
     this.audio.update(dt, cue);
   }
 
@@ -1082,13 +1191,20 @@ class RacingGame {
     this.audio.music.setShare(this.revTime > 0 ? 0.3 : this.state === 'racing' ? RACE_MUSIC : 1);
   }
 
-  onPlayerImpact(strength, isHeavy = false, label = '') {
+  // `other`: the car that was hit
+  onPlayerImpact(strength, isHeavy = false, label = '', other = null) {
     this.camShake = Math.max(this.camShake, strength * (isHeavy ? 1.45 : 0.9));
     this.audio.playImpact(strength, isHeavy);
     if (strength > 0.35 || isHeavy) this.hud.flashImpact();
     if (isHeavy) {
-      // Crisp micro hit-stop punch for real visceral crash feel!
-      this.hitStopTimer = 0.055;
+      if (!this.reducedMotion) {
+        const spot = this._tmpOff.copy(this.player.pos);
+        if (other) spot.lerp(other.pos, 0.5);
+        spot.setY(spot.y + 0.7).project(this.camera);
+        this.lens.shake(spot.x * 0.5 + 0.5, spot.y * 0.5 + 0.5);
+      }
+      // The world stops for a moment, and often goes on in slow motion
+      if (!this.startSlowmo('crash', '', other)) this.hitStopTimer = 0.055;
       this.hud.showBanner(label ? `Crash! ${label}` : 'Crash!', 'default', 950);
     }
   }
@@ -1135,11 +1251,14 @@ class RacingGame {
     }
   }
 
-  updateTrackAtmosphere(now, dt = 1 / 60) {
-    sceneTime.value = now * 0.001; // clouds, wind and crowd are animated on the GPU
+  // `realDt`: without slow motion, for the lights that move with the music
+  updateTrackAtmosphere(dt, realDt) {
+    this.clock += dt;
+    sceneTime.value = this.clock; // clouds, wind and crowd are animated on the GPU
     if (this.track) {
       this.track.setCheer(this.celebrating ? 1 : this.state === 'countdown' ? 0.7 : 0.3);
-      this.vehicleGlow.update(this.track.def.theme === 'night', this.racers, this.traffic, this.camera);
+      this.updateCityLights(realDt);
+      this.track.storm?.update(dt, this.camera, this.reducedMotion);
     }
     // The race starter reacts to the countdown, the cars, the player's throttle and the result
     if (this.track && this.track.marshal) {
@@ -1159,14 +1278,14 @@ class RacingGame {
     }
     // Gentle fluttering animation on trackside race flags
     if (this.track && this.track.flags) {
-      const t = now * 0.006;
+      const t = this.clock * 6;
       this.track.flags.forEach((f, idx) => {
         f.rotation.y = Math.sin(t + idx * 1.1) * 0.16;
       });
     }
     // Blinking aviation beacons on tall Neon Harbor skyscrapers
     if (this.track && this.track.beacons && this.track.beacons.length) {
-      const blink = Math.sin(now * 0.005) > 0.25 ? 0xff2828 : 0x3b0808;
+      const blink = Math.sin(this.clock * 5) > 0.25 ? 0xff2828 : 0x3b0808;
       this.track.beacons.forEach((m) => m.color.setHex(blink));
     }
     // Live falling 3D rain streaks following camera on Rainy Tokyo Highway
@@ -1183,6 +1302,55 @@ class RacingGame {
       }
       pos.needsUpdate = true;
     }
+  }
+
+  // At night the city dances to the song that is playing
+  updateCityLights(dt) {
+    const { lights, samples, totalLength } = this.track;
+    if (!lights) return;
+    this.beat.update(dt, this.reducedMotion ? null : this.audio.music);
+    const { pos, trackIndex } = this.player;
+    const { point, tangent } = samples[trackIndex];
+    const along = (trackIndex / samples.length) * totalLength + (pos.x - point.x) * tangent.x + (pos.z - point.z) * tangent.z;
+    lights.update(dt, this.beat, along);
+    for (const { mesh } of this.racers) if (mesh.underglow) mesh.underglow.opacity = 0.34 * (1 + 1.1 * this.beat.pulse * this.beat.presence);
+  }
+
+  // The lamps shine and leave their streaks where the cars are now, so this has to come after they have moved
+  present() {
+    const night = this.track.def.theme === 'night';
+    this.vehicleGlow.update(night, this.racers, this.traffic, this.camera);
+    this.trails.update(night && this.state !== 'countdown' ? this.racers.map((r) => this.trailOf(r)) : []);
+    this.updateMirror();
+    this.updateLens();
+    this.renderScene();
+  }
+
+  // The road in the rain shows everything above it
+  updateMirror() {
+    if (!this.track.wet) return;
+    const { pos, trackIndex } = this.player;
+    this.track.wet.reflect(this.renderer, this.scene, this.camera, this._tmpOff.copy(pos).setY(pos.y + 0.04), this.track.samples[trackIndex].up);
+  }
+
+  // While a boost is on, the picture is pulled apart from the point the car is heading for
+  updateLens() {
+    const { lens, player, reducedMotion } = this;
+    lens.rush = this.state === 'racing' && !reducedMotion ? (this.rush * 0.8 + this.kick * 0.6) * this.slowmo.pace : 0;
+    if (lens.rush < 0.01) return;
+    const goal = this._tmpOff.set(player.pos.x + Math.sin(player.yaw) * 200, player.pos.y + 2, player.pos.z + Math.cos(player.yaw) * 200).project(this.camera);
+    lens.uniforms.center.value.set(THREE.MathUtils.clamp(goal.x * 0.5 + 0.5, 0.2, 0.8), THREE.MathUtils.clamp(goal.y * 0.5 + 0.5, 0.3, 0.75));
+  }
+
+  trailOf(racer) {
+    const trail = (racer.trail ??= { pos: racer.pos, back: 2.3, side: 0.72, height: 0.74, color: [0, 0, 0] });
+    const power = racer.braking ? 1.5 : 0.85;
+    trail.yaw = racer.yaw;
+    trail.speed = racer.speed;
+    trail.color[0] = power;
+    trail.color[1] = trail.color[2] = power * 0.05;
+    trail.heat = racer.braking ? 0.5 : 0.22;
+    return trail;
   }
 
   loop(now) {
@@ -1205,7 +1373,7 @@ class RacingGame {
     this.resolution.sample(gapMs);
     // Gently smooth delta-time spikes so occasional GC frames never yank the car or camera
     this.smoothDt = this.smoothDt * 0.78 + rawDt * 0.22;
-    const dt = this.smoothDt;
+    const dt = this.smoothDt * this.updateSlowmo(this.smoothDt);
     // Behind the menu: the showroom, or the chosen circuit while picking one
     if (this.state === 'menu' && this.menu.screen !== 'circuit' && this.showroom) {
       this.updateGarageSound(dt);
@@ -1213,7 +1381,7 @@ class RacingGame {
       this.showroom.render();
       return;
     }
-    this.updateTrackAtmosphere(now, dt);
+    this.updateTrackAtmosphere(dt, this.smoothDt);
     this.updateTrafficDetail();
 
     if (this.state === 'menu') {
@@ -1229,7 +1397,7 @@ class RacingGame {
       }
       this.effects.update(dt, this.camera);
       this.updateCamera(dt);
-      this.renderScene();
+      this.present();
       return;
     }
 
@@ -1264,7 +1432,7 @@ class RacingGame {
       }
       this.updateSound(dt, false);
       this.updateCamera(dt);
-      this.renderScene();
+      this.present();
       return;
     }
 
@@ -1274,7 +1442,7 @@ class RacingGame {
         this.hitStopTimer -= rawDt;
         this.effects.update(dt * 0.3, this.camera);
         this.updateCamera(dt);
-        this.renderScene();
+        this.present();
         return;
       }
 
@@ -1293,12 +1461,14 @@ class RacingGame {
           this.track,
           dt,
           this.effects,
-          (s) => this.onPlayerImpact(s),
+          (s, isHeavy) => this.onPlayerImpact(s, isHeavy),
           this.raceTime,
           this.totalLaps,
           true
         );
 
+        if (r.isPlayer && r.boosting && !this.wasBoosting) this.kick = 1;
+        if (r.isPlayer) this.wasBoosting = r.boosting;
         if (r.isPlayer && r.lastMiniTurbo) {
           const labels = { 1: 'Mini turbo!', 2: 'Super turbo!', 3: 'Ultra turbo!' };
           this.hud.showBanner(labels[r.lastMiniTurbo], 'boost', 950);
@@ -1314,14 +1484,14 @@ class RacingGame {
         }
       }
 
-      resolveCarCollisions(this.racers, this.effects, (s) => this.onPlayerImpact(s));
+      resolveCarCollisions(this.racers, this.effects, (s, isHeavy, other) => this.onPlayerImpact(s, isHeavy, '', other));
       if (this.traffic.length) {
         stepTraffic(this.traffic, this.track, dt, this.effects);
         resolveTrafficInteractions(
           this.racers,
           this.traffic,
           this.effects,
-          (s, isHeavy, label) => this.onPlayerImpact(s, isHeavy, label),
+          (s, isHeavy, label, other) => this.onPlayerImpact(s, isHeavy, label, other),
           () => this.hud.showBanner('Near miss! +150', 'boost', 700)
         );
       }
@@ -1330,7 +1500,7 @@ class RacingGame {
         this.handlePlayerFinish();
         this.effects.update(dt, this.camera);
         this.updateCamera(dt);
-        this.renderScene();
+        this.present();
         return;
       }
       this.effects.update(dt, this.camera);
@@ -1345,14 +1515,14 @@ class RacingGame {
           t: this.raceTime,
           racers: this.racers.map((r) => ({
             x: r.pos.x, y: r.pos.y, z: r.pos.z,
-            yaw: r.yaw, roll: r.roll, pitch: r.pitch, slope: r.slope || 0, steer: r.steerVisual, boost: r.boosting,
+            yaw: r.yaw, roll: r.roll, pitch: r.pitch, slope: r.slope || 0, steer: r.steerVisual, boost: r.boosting, brake: r.braking,
           })),
         });
       }
       this.updateSound(dt, true);
 
       this.updateCamera(dt);
-      this.renderScene();
+      this.present();
       return;
     }
 
@@ -1377,8 +1547,9 @@ class RacingGame {
         }
       }
       this.effects.update(dt, this.camera);
+      if (this.resultsDue) this.updateSound(dt, true);
       this.updateCamera(dt);
-      this.renderScene();
+      this.present();
       return;
     }
 
@@ -1410,6 +1581,7 @@ class RacingGame {
         while (dy < -Math.PI) dy += Math.PI * 2;
         const yaw = s0.yaw + dy * a;
         const ahead = (x - r.pos.x) * Math.sin(yaw) + (z - r.pos.z) * Math.cos(yaw);
+        r.speed = Math.abs(ahead) / dt;
         r.wheelSpin = roll(r.wheelSpin, ahead, r.mesh.wheelRadius, r.mesh.spokes);
         r.mesh.turnWheels(r.wheelSpin, THREE.MathUtils.lerp(s0.steer, s1.steer, a));
         r.pos.set(x, y, z);
@@ -1418,8 +1590,9 @@ class RacingGame {
         r.mesh.root.rotation.set(-THREE.MathUtils.lerp(s0.slope, s1.slope, a), yaw, 0, 'YXZ');
         r.mesh.body.rotation.z = THREE.MathUtils.lerp(s0.roll, s1.roll, a);
         r.mesh.body.rotation.x = THREE.MathUtils.lerp(s0.pitch, s1.pitch, a);
-        r.mesh.flameL.visible = s0.boost;
-        r.mesh.flameR.visible = s0.boost;
+        r.mesh.burn(s0.boost, dt);
+        r.mesh.tailMat.color.setHex(s0.brake ? 0xff2222 : 0x700c0c);
+        r.braking = s0.brake;
       });
 
       // Cycle cinematic TV broadcast camera angles every 3.2s!
@@ -1447,7 +1620,7 @@ class RacingGame {
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
       this.effects.update(dt, this.camera);
-      this.renderScene();
+      this.present();
     }
   }
 }
