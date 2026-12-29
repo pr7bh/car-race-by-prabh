@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { getCarTemplate, getHDRIUrl, getLoadedHDRI, loadCarModel, loadHDRI, preloadAllGameAssets, releaseHDRI } from './assets.js';
 import { SoundEngine } from './audio.js';
 import { AI_COLORS, CAR_SPECS, createCarMesh } from './cars.js';
+import { setupFullscreen } from './fullscreen.js';
 import { formatTime, HudController, ordinal } from './hud.js';
 import { EffectsManager } from './particles.js';
 import { AdaptiveResolution } from './perf.js';
@@ -465,7 +466,13 @@ class RacingGame {
       this.showroom.pointer.y = (e.clientY / window.innerHeight) * 2 - 1;
     }, { passive: true });
 
+    // Esc also ends full screen. Nobody should have to drive on through that.
+    const toggleFullscreen = setupFullscreen(() => {
+      if (this.state === 'racing') this.pauseRace();
+    });
+
     window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyF' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) toggleFullscreen();
       if (this.state === 'menu') {
         if (this.menu.visible && this.menu.key(e.code)) e.preventDefault();
         else if (e.code === 'KeyM') this.toggleMute();
@@ -580,16 +587,12 @@ class RacingGame {
 
   cycleCamera() {
     this.camModeIdx = (this.camModeIdx + 1) % CAM_MODES.length;
-    document.getElementById('btn-cam').textContent = ['Cam', 'Far', 'Hood'][this.camModeIdx];
   }
 
   toggleMute() {
     this.audio.unlock();
     const muted = this.audio.toggleMute();
-    const btn = document.getElementById('btn-mute');
-    btn.classList.toggle('muted', muted);
-    btn.textContent = muted ? 'Muted' : 'Sound';
-    this.menu.setSound(!muted);
+    for (const button of document.querySelectorAll('[data-sound]')) button.setAttribute('aria-pressed', String(!muted));
   }
 
   clearTraffic() {
@@ -715,7 +718,6 @@ class RacingGame {
     if (!intro) {
       await this.enterGrid(false);
     } else {
-      if (this.state === 'menu') this.showroom?.act('launch');
       await this.wipe(() => this.enterGrid(true));
     }
     this.switching = false;
@@ -739,7 +741,6 @@ class RacingGame {
     document.getElementById('replay-overlay').classList.add('hidden');
 
     this.menu.hide();
-    this.showroom?.act(null);
     this.pauseOverlay.classList.add('hidden');
     this.finishOverlay.classList.add('hidden');
     this.hudEl.classList.remove('hidden');
@@ -768,7 +769,6 @@ class RacingGame {
   async returnToMenu() {
     if (this.switching) return;
     this.switching = true;
-    const won = this.celebrating;
     this.audio.silence();
     await this.wipe(() => {
       this.state = 'menu';
@@ -782,7 +782,6 @@ class RacingGame {
       this.menu.screen = 'home';
       this.menu.open('home');
       this.showroom?.cut();
-      if (won) this.showroom?.act('cheer');
       this.loadTrackAndCars(true);
     });
     this.switching = false;

@@ -28,7 +28,7 @@ const DROP_LOWEST = 0.97;
 const DROP_END = 1.75;
 
 // Where the flag pole points, as seen by her (x: her left, y: up, z: ahead)
-export const POLE = {
+const POLE = {
   carried: new THREE.Vector3(-0.26, 0.95, 0.16).normalize(),
   pointing: new THREE.Vector3(-0.72, 0.62, 0.3).normalize(),
   raised: new THREE.Vector3(-0.22, 0.97, 0.05).normalize(),

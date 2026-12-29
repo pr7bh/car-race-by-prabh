@@ -3,7 +3,7 @@
 A 3D browser car racing game built with **Three.js** and **Vite**.
 
 ## Features
-- **Night-City Menu:** A live 3D cover scene behind the menu, with the race starter and her flag on wet asphalt, the three cars around her and a neon skyline. Garage, circuit, race setup and records each have their own camera move. Works with mouse, keyboard and touch.
+- **Night-City Menu:** A live 3D cover scene behind the menu: the race starter sits on the hood of the car you chose, on wet asphalt, with the other two cars and a neon skyline behind her. Garage, circuit, race setup and records each have their own camera move. Works with mouse, keyboard and touch.
 - **Race Display:** Rev counter with speed, gear and nitro ring, live standings, minimap, lap times, and results with your five best times per circuit.
 - **3 Procedural 3D Circuits:** Suncoast GP, Alpine Hairpins, and Neon Harbor with reflective sky environment maps, dynamic shadows, chevron apex signs, tire stacks, fluttering flags, clouds/starfields, palms, mountains, and lit skyscrapers.
 - **3 GT Cars:** GT-R Viper, Apex 911, and Valkyrie V8 with clearcoat paint, steering/spinning wheels, flared arches, rear LED lightbar, multi-spoke rims with red calipers, suspension pitch & roll, and nitro exhaust flames.
@@ -19,6 +19,7 @@ A 3D browser car racing game built with **Three.js** and **Vite**.
 - `C` — Switch camera (Chase / Far / Hood)
 - `R` — Reset onto track
 - `M` — Mute / unmute audio
+- `F` — Full screen
 - `P` / `Esc` — Pause
 
 ## Run Locally

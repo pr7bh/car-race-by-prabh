@@ -796,6 +796,7 @@ kbd {
   margin-top: 5px;
   font-size: 15px;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .timer-sub strong { font-weight: 700; }
@@ -826,14 +827,40 @@ kbd {
   font-weight: 700;
 }
 
-.icon-btn:hover,
-.icon-btn:focus-visible {
+.icon-btn:focus-visible,
+.icon-btn:active {
   outline: none;
   background: var(--paper);
   color: var(--ink);
 }
 
-.icon-btn.muted { color: var(--muted); }
+/* On a touch screen the last button tapped would keep this look */
+@media (hover: hover) {
+  .icon-btn:hover { background: var(--paper); color: var(--ink); }
+}
+
+.icon {
+  display: block;
+  width: 1em;
+  height: 1em;
+  fill: currentColor;
+  pointer-events: none;
+}
+
+.icon-sprite { position: absolute; }
+
+/* A switch shows the icon for its state */
+[aria-pressed="true"] > .when-off,
+[aria-pressed="false"] > .when-on { display: none; }
+[data-sound] > .when-off { opacity: 0.6; }
+
+.icon-btn.hud-btn {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  padding: 0;
+  font-size: 20px;
+}
 
 .minimap-wrap {
   padding: 4px;
@@ -1052,27 +1079,21 @@ kbd {
   height: 68px;
   background: rgba(6, 7, 13, 0.5);
   clip-path: polygon(12px 0, 100% 0, calc(100% - 12px) 100%, 0 100%);
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 40px; /* of the icon */
   touch-action: none;
   transition: transform 0.06s ease, background 0.06s ease;
 }
 
-.t-btn.t-sm, .t-btn.t-gas {
-  font-size: 17px;
-  font-style: italic;
-}
-
 .t-btn.t-sm {
-  width: 76px;
-  height: 46px;
-  clip-path: polygon(9px 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
+  height: 54px;
+  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
 }
 
-.t-btn.t-drift { width: 88px; background: rgba(255, 197, 49, 0.62); color: #1b1200; }
-.t-btn.t-nitro { width: 112px; background: rgba(0, 140, 210, 0.66); }
-.t-btn.t-gas { width: 88px; background: rgba(16, 150, 70, 0.72); }
-.t-btn.t-brk { width: 72px; height: 60px; background: rgba(196, 18, 12, 0.68); }
+.t-btn.t-drift { width: 88px; background: rgba(255, 197, 49, 0.72); color: #1b1200; }
+.t-btn.t-nitro { width: 112px; background: rgba(0, 140, 210, 0.74); }
+.t-btn.t-gas { width: 88px; background: rgba(16, 150, 70, 0.76); font-size: 46px; }
+.t-btn.t-brk { width: 76px; height: 60px; background: rgba(196, 18, 12, 0.72); }
+#t-right .icon { transform: scaleX(-1); }
 
 .t-btn.pressed,
 .t-btn:active {
@@ -1144,6 +1165,15 @@ kbd {
   .t-btn.t-steer { width: 58px; height: 62px; }
   .t-btn.t-gas { width: 74px; height: 62px; }
   .t-btn.t-brk { width: 62px; }
+
+  /* Position and lap beside four buttons */
+  .hud-top-left { gap: 10px; }
+  .hud-pos { font-size: 48px; }
+  .hud-pos small { font-size: 18px; }
+  .hud-lap { font-size: 20px; }
+  .hud-lap small { font-size: 13px; }
+  .hud-buttons { gap: 2px; }
+  .icon-btn.hud-btn { width: 40px; }
 }
 
 @media (max-width: 600px) {

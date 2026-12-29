@@ -2,13 +2,13 @@ import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { getPBRSet, loadCarModel } from './assets.js';
 import { CAR_SPECS, createCarMesh } from './cars.js';
-import { createFlag } from './flag.js';
-import { POLE, spawnStarter } from './marshal.js';
+import { spawnStarter } from './marshal.js';
 import { getGlowTexture, LITE } from './scenery.js';
 import { getNoiseTexture } from './sky.js';
 
-// The scene behind the menu, set up like the cover of a racing game: the race starter on wet asphalt
-// at night, the three cars around her and a city skyline far behind, out of focus.
+// The scene behind the menu, set up like the cover of a racing game: the race starter sits on the hood
+// of the chosen car, on wet asphalt at night, with the other cars around her and a city skyline far
+// behind, out of focus.
 
 const PERSON = 1.09; // the same scale as the cars
 const EXPOSURE = 1.02;
@@ -20,28 +20,34 @@ const PLACES = [
   { x: -2.7, z: -1.6, yaw: 0.62 },
   { x: 0.35, z: -6.4, yaw: 0.06 },
 ];
-// Where she stands: between the cars, or in the garage beside the car on show (behind its nose on
-// upright screens, which are too narrow for both)
-const STANDS = {
-  middle: { x: 0, z: 1.15, yaw: 0.1 },
-  beside: { x: 4.15, z: -0.7, yaw: -0.1 },
-  behind: { x: 1.15, z: -2.7, yaw: 0.12 },
+// Where she sits on each car, measured on its hood. `z`: how far ahead of the middle of the car.
+// The rest in her own units: how high the hood is there (`hips`) and her wrists are (`left`, `right`)
+const SEATS = {
+  viper: { z: 2.08, hips: 0.636, left: 0.722, right: 0.705 },
+  apex911: { z: 1.99, hips: 0.638, left: 0.742, right: 0.72 },
+  valkyrie: { z: 2.08, hips: 0.689, left: 0.826, right: 0.792 },
+  simple: { z: 2.24, hips: 0.686, left: 0.791, right: 0.768 }, // the model that stands in until the file is here
 };
+const SIT_YAW = -0.14; // from the direction the car points in
+// Where she looks for a moment before she turns back to the camera: to her left, down (in radians)
+const GLANCES = [[0.6, 0.3], [-0.6, 0.06], [0.35, 0.16], [-0.35, -0.04]];
 
 // Camera positions. `shift`: where the subject sits, away from the middle of the picture (in parts
-// of its width and height), which leaves room for the menu. Upright screens get their own.
+// of its width and height), which leaves room for the menu. Upright screens get their own, and so
+// does the garage on phones held sideways (`low`), where the menu takes half of the width.
 const SHOTS = {
   home: {
-    wide: { eye: [-0.35, 1.0, 9.1], look: [0.2, 1.03, 0], fov: 25, shift: [0.17, 0] },
-    tall: { eye: [0, 1.3, 11.5], look: [0, 0.95, 0], fov: 27, shift: [0, 0.17] },
+    wide: { eye: [0.45, 1.35, 9.3], look: [1.15, 0.93, 0], fov: 23.5, shift: [0.17, 0] },
+    tall: { eye: [1.0, 1.45, 11.5], look: [1.3, 0.85, 0], fov: 26, shift: [0, 0.17] },
   },
   garage: {
-    wide: { eye: [2.9, 1.05, 8.2], look: [2.75, 0.85, 0], fov: 26, shift: [0.185, 0.03] },
-    tall: { eye: [2.5, 1.25, 12.8], look: [1.95, 0.95, 0], fov: 28, shift: [0, 0.19] },
+    wide: { eye: [3.0, 1.25, 8.9], look: [2.22, 0.86, 0], fov: 25.5, shift: [0.19, 0.04] },
+    low: { eye: [3.0, 1.25, 8.9], look: [2.25, 0.86, 0], fov: 28.2, shift: [0.25, 0.03] },
+    tall: { eye: [2.3, 1.4, 12.8], look: [1.76, 0.9, 0], fov: 30.5, shift: [0, 0.19] },
   },
   setup: {
-    wide: { eye: [-2.4, 0.8, 7.2], look: [0.2, 1.05, 0], fov: 27, shift: [0.16, 0] },
-    tall: { eye: [-1.6, 1.1, 12], look: [0, 0.95, 0], fov: 27, shift: [0, 0.24] },
+    wide: { eye: [-1.1, 1.2, 7.9], look: [1.05, 0.97, 0], fov: 25.5, shift: [0.16, 0] },
+    tall: { eye: [0.1, 1.35, 12], look: [1.3, 0.87, 0], fov: 25.5, shift: [0, 0.26] },
   },
 };
 
@@ -231,13 +237,10 @@ export class Showroom {
     this.pending = null;
     this.late = new Map(); // cars whose file arrived after the menu opened, waiting for the dark
     this.view = 'home';
-    this.stand = STANDS.middle;
     this.shot = null;
     this.pointer = { x: 0, y: 0 };
     this.sway = { x: 0, y: 0 };
-    this.mood = null; // cheer | launch
-    this.moodTime = 0;
-    this.nextWave = 7;
+    this.glance = { next: 6, yaw: 0, pitch: 0, goal: null };
 
     this.#build(city.skyline);
     // Resolves when everything is in place. She and the cars can still arrive later.
@@ -293,12 +296,13 @@ export class Showroom {
     // Lamps
     const streak = createStreakTexture();
     const sprite = (map, color) => new THREE.Sprite(new THREE.SpriteMaterial({ map, color, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, transparent: true }));
-    this.flares = PLACES.flatMap(() => [-1, 1].map((side) => {
+    this.flares = PLACES.flatMap((_, place) => [-1, 1].map((side) => {
       const glow = sprite(getGlowTexture(), 0xdce8ff);
       const line = sprite(streak, 0x9fc0ff);
       glow.renderOrder = line.renderOrder = 6;
       scene.add(glow, line);
-      return { side, glow, line, at: new THREE.Vector3(), front: new THREE.Vector3() };
+      const power = place === 0 ? 0.8 : 1; // she sits between the first two
+      return { side, power, glow, line, at: new THREE.Vector3(), front: new THREE.Vector3() };
     }));
 
     // Hardly any light gets under a car this low
@@ -319,25 +323,17 @@ export class Showroom {
     this.actor = new THREE.Group();
     this.actor.scale.setScalar(PERSON);
     scene.add(this.actor);
-    const shade = this.shade = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.5, 1.2).rotateX(-Math.PI / 2),
+    const shade = new THREE.Mesh( // on the road, around her feet
+      new THREE.PlaneGeometry(1.3, 1.1).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ map: getGlowTexture(), color: 0x000000, transparent: true, opacity: 0.75, depthWrite: false })
     );
+    shade.position.set(-0.2, 0.011, 0.48);
     shade.renderOrder = 1;
-    scene.add(shade);
+    this.actor.add(shade);
     this.#placeStarter();
 
-    this.flag = createFlag({ length: 1.12, below: 0.14, width: 0.86, height: 0.62 });
-    this.flag.group.visible = false;
-    scene.add(this.flag.group);
-    this.pole = POLE.carried.clone();
-    this.hand = new THREE.Vector3();
-    this.poleDirection = new THREE.Vector3();
     this.wind = new THREE.Vector3();
-    this.starterReady = spawnStarter(this.actor).then((rig) => {
-      this.rig = rig;
-      this.flag.group.visible = !!rig;
-    });
+    this.starterReady = spawnStarter(this.actor).then((rig) => { this.rig = rig; });
   }
 
   #createCar(spec) {
@@ -376,36 +372,24 @@ export class Showroom {
     });
   }
 
-  #standFor(view) {
-    if (view !== 'garage') return STANDS.middle;
-    return this.width < this.height ? STANDS.behind : STANDS.beside;
-  }
-
   #placeStarter() {
-    this.stand = this.#standFor(this.view);
-    const { x, z, yaw } = this.stand;
-    this.actor.position.set(x, 0, z);
-    this.actor.rotation.y = yaw;
-    this.shade.position.set(x, 0.012, z);
+    const { root, isFerrari } = this.cars[this.selected];
+    this.seat = SEATS[isFerrari ? CAR_SPECS[this.selected].id : 'simple'];
+    this.actor.position.set(0, 0, this.seat.z).applyAxisAngle(UP, root.rotation.y).add(root.position);
+    this.actor.rotation.y = root.rotation.y + SIT_YAW;
     this.rig?.cut();
   }
 
   // The lights go out for a moment, and the chosen car stands in front
-  select(car, instantly = false) {
-    if (instantly) {
-      this.pending = null;
-      this.selected = car;
-      this.#park();
-    } else if (car !== (this.pending ?? this.selected)) {
-      this.pending = car;
-      this.blackout = BLACKOUT;
-    }
+  select(car) {
+    if (car === (this.pending ?? this.selected)) return;
+    this.pending = car;
+    this.blackout = BLACKOUT;
   }
 
   // home | garage | setup
   show(view) {
     this.view = SHOTS[view] ? view : 'home';
-    if (this.#standFor(this.view) !== this.stand) this.blackout = BLACKOUT; // she changes places in the dark
   }
 
   // Cut straight to the current view
@@ -416,7 +400,7 @@ export class Showroom {
     this.#changePlaces();
   }
 
-  // Everything that must not be seen: a car joins, another one moves to the front, she walks over
+  // Everything that must not be seen: a car joins, another one moves to the front, she sits on that one
   #changePlaces() {
     for (const [index, car] of this.late) {
       this.scene.remove(this.cars[index].root);
@@ -430,12 +414,6 @@ export class Showroom {
     this.#placeStarter();
   }
 
-  // cheer: waves the flag for a while, launch: both arms up for the start of a race
-  act(mood) {
-    this.mood = mood;
-    this.moodTime = 0;
-  }
-
   resize(width, height) {
     this.width = width;
     this.height = height;
@@ -446,7 +424,8 @@ export class Showroom {
     const { camera } = this;
     const aspect = this.width / this.height;
     const tall = aspect < 1;
-    const goal = SHOTS[this.view][tall ? 'tall' : 'wide'];
+    const { [tall ? 'tall' : 'wide']: usual, low } = SHOTS[this.view];
+    const goal = !tall && this.height <= 520 && low ? low : usual;
     const now = (this.shot ??= { eye: [...goal.eye], look: [...goal.look], fov: goal.fov, shift: [...goal.shift] });
     const ease = (list, target) => list.forEach((value, i) => { list[i] = damp(value, target[i], 3.4, dt); });
     ease(now.eye, goal.eye);
@@ -476,52 +455,28 @@ export class Showroom {
   }
 
   #animateStarter(dt) {
-    const { rig } = this;
+    const { rig, glance } = this;
     if (!rig) return;
-    this.moodTime += dt;
-    let signal = null;
-    let fingers = 'hip';
-    let carry = 1;
-    let aim = POLE.carried;
-    let options = { fade: 0.5 };
-    if (this.mood === 'launch') {
-      signal = 'go';
-      options = { fade: 0.2 };
-      aim = POLE.raised;
-      carry = 0;
-      fingers = 'open';
-    } else if (this.mood === 'cheer') {
-      signal = 'cheer';
-      options = { fade: 0.4, rate: 0.7 };
-      aim = _v.set(-0.12 + 0.62 * Math.sin(this.clock * 4.6), 0.9, 0.15).normalize();
-      carry = 0;
-      fingers = 'open';
-      if (this.moodTime > 6) this.mood = null;
-    } else if (this.clock > this.nextWave) {
-      signal = 'wave';
-      options = { fade: 0.5, rate: 0.75 };
-      fingers = 'open';
-      if (this.clock > this.nextWave + 2.6) this.nextWave = this.clock + 14 + Math.random() * 8;
-    }
-    rig.move('stand', { fade: 0.4 });
-    rig.signal(signal, options);
-    rig.fingers(fingers);
-    this.pole.copy(aim);
 
-    // A breeze from her right side
+    // She looks at the camera, and now and then somewhere else for a moment
+    if (this.clock > glance.next && !this.still) {
+      glance.goal = glance.goal ? null : GLANCES[Math.floor(Math.random() * GLANCES.length)];
+      glance.next = this.clock + (glance.goal ? 1.6 + Math.random() * 1.4 : 7 + Math.random() * 7);
+    }
+    const [aside, down] = glance.goal ?? [0, 0];
+    glance.yaw = damp(glance.yaw, aside, 3, dt);
+    glance.pitch = damp(glance.pitch, down, 3, dt);
+    _v.copy(this.camera.position).sub(this.actor.position);
+    const yaw = Math.atan2(_v.x, _v.z) - this.actor.rotation.y + this.sway.x * 0.12;
+    const pitch = Math.atan2(1.47 * PERSON - _v.y, Math.hypot(_v.x, _v.z)); // from her eyes
+
+    // A light breeze
     const gust = 1 + 0.3 * Math.sin(this.clock * 0.8) + 0.18 * Math.sin(this.clock * 2.1);
     this.wind.set(-2.6 * gust, 0.15, -0.7 * gust);
-    // She looks at the camera
-    _v.copy(this.camera.position).sub(this.actor.position);
-    const yaw = Math.atan2(_v.x, _v.z) - this.stand.yaw + this.sway.x * 0.12;
-    const pitch = Math.atan2(1.69 * PERSON - _v.y, Math.hypot(_v.x, _v.z)); // from her eyes
-    rig.update(dt, {
-      yaw, pitch, attention: 0.9, carry, pole: this.pole, spin: 0,
-      wind: _look.copy(this.wind).applyAxisAngle(UP, -this.stand.yaw),
+    rig.update(this.still ? 0 : dt, {
+      yaw: yaw + glance.yaw, pitch: pitch + glance.pitch, attention: 0.9, seat: this.seat,
+      wind: _look.copy(this.wind).applyAxisAngle(UP, -this.actor.rotation.y),
     });
-    this.actor.updateWorldMatrix(true, false);
-    rig.gripPole(this.hand, this.poleDirection);
-    this.flag.update(dt, this.hand, this.poleDirection, this.wind, 0);
   }
 
   #light(dt) {
@@ -541,7 +496,7 @@ export class Showroom {
     for (const flare of this.flares) {
       _v.copy(this.camera.position).sub(flare.at);
       const facing = Math.max(0, _v.normalize().dot(flare.front));
-      const strength = facing ** 3 * smoothstep(power, 0.25, 1);
+      const strength = flare.power * facing ** 3 * smoothstep(power, 0.25, 1);
       flare.glow.position.copy(flare.at).addScaledVector(_v, 0.12);
       flare.line.position.copy(flare.glow.position);
       flare.glow.scale.setScalar(lerp(0.5, 1.9, strength));

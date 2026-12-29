@@ -3,6 +3,8 @@ import * as THREE from 'three';
 // Plays motion-captured clips on the race starter. Whole-body movement (standing, walking) comes
 // first. On top of it: hand signals that only move the body above the hips, the arm that carries the
 // flag, her gaze, her fingers and her hair. A new clip fades in over whatever is playing.
+// In the menu she sits on a car instead, with her hands and one foot in place. The recording of someone
+// who stands and waits then only gives her small movements.
 
 // The joints moved by the recordings, parents first
 const BODY = [
@@ -12,6 +14,7 @@ const BODY = [
 ];
 const UPPER_BODY = BODY.slice(1, 14);
 const FLAG_ARM = ['clavR', 'armR', 'foreR', 'handR'];
+const TORSO = ['spine', 'belly', 'chest', 'neck', 'head', 'clavR', 'clavL'];
 
 const HEAD_LIMIT = 1.1; // how far the head turns away from the chest, in radians
 const TWIST_LIMIT = 1.5; // how far the forearm turns about itself
@@ -21,6 +24,26 @@ const HAIR_LIMIT = 0.75; // how far the hair swings away from the head
 // Left hand resting on the hip (in the space of the hips): the wrist, where the fingers and the palm
 // point, and the side the elbow sticks out to
 const HIP_HAND = { wrist: [0.23, 0.1, -0.042], fingers: [-0.3, -0.42, 0.86], palm: [-0.93, -0.12, -0.34], elbow: [0.85, 0.1, -0.6] };
+
+// Sitting on the hood of a car with her legs crossed. Turns are in degrees: forward, to her left, down to her right
+const SIT = {
+  hips: 0.135, // how high the middle of the hips is above the hood
+  turns: {
+    hips: [-15, 0, 0], spine: [-21, 9, 0], belly: [2, 6, 0], chest: [5, 7, 1], neck: [8, 0, 4], head: [4, 0, 12],
+    clavR: [0, 0, 18], clavL: [0, 0, -12],
+  },
+  // On the ground: the ball of the foot, the way the shoe points, and where the knee points
+  stand: { ball: [-0.27, 0.037, 0.55], yaw: -14, knee: [-0.35, 0.6, 1] },
+  // Over the other leg: the ankle (from the middle of the hips), where the knee points, the turn of the foot,
+  // and how far the ankle swings
+  cross: { ankle: [-0.01, -0.41, 0.42], knee: [-0.24, 0.05, 0.33], foot: [22, 0, 0], swing: [0.003, 0.002, 0.009] },
+  // Both hands on the hood (its height depends on the car)
+  left: { wrist: [0.31, 0, -0.27], fingers: [0.88, -0.14, 0.46], palm: [-0.1, -0.99, -0.09], elbow: [0.4, 0, -1] },
+  right: { wrist: [-0.26, 0, -0.13], fingers: [-0.85, -0.05, 0.53], palm: [0.17, -0.98, -0.11], elbow: [-1, 0, -0.6] },
+  sway: 0.1, // how much of the recorded movement is left
+  shift: 0.02, // and at the hips
+  breath: 4.2, // seconds
+};
 
 // Loose hair: joints and tips of each strand (in the space of the head bone, at rest)
 const STRANDS = [
@@ -59,10 +82,14 @@ const _joint = new THREE.Vector3();
 const _point = new THREE.Vector3();
 const _chestPos = new THREE.Vector3();
 const _headPos = new THREE.Vector3();
-const _hipsPos = new THREE.Vector3();
-const _shoulder = new THREE.Vector3();
-const _elbow = new THREE.Vector3();
+const _root = new THREE.Vector3();
+const _goal = new THREE.Vector3();
+const _side = new THREE.Vector3();
+const _bent = new THREE.Vector3();
+const _base = new THREE.Quaternion();
+const _end = new THREE.Quaternion();
 const _upper = new THREE.Quaternion();
+const _lower = new THREE.Quaternion();
 const _x = new THREE.Vector3();
 const _y = new THREE.Vector3();
 const _z = new THREE.Vector3();
@@ -144,6 +171,18 @@ class Clip {
     }
   }
 
+  // The way back from the average pose, for the joint with this name
+  calm(name) {
+    const i = BODY.indexOf(name) * 4;
+    const sum = [0, 0, 0, 0];
+    for (let at = i; at < this.pose.length; at += this.stride) {
+      let same = 0;
+      for (let k = 0; k < 4; k++) same += this.pose[at + k] * this.pose[i + k];
+      for (let k = 0; k < 4; k++) sum[k] += this.pose[at + k] * Math.sign(same);
+    }
+    return new THREE.Quaternion(...sum).normalize().invert();
+  }
+
   // Frame number for a time in seconds, with everything between two frames blended
   frameAt(time) {
     const last = this.frames - 1;
@@ -206,8 +245,10 @@ export class StarterRig {
 
     // Fingers: the right hand stays closed around the pole, the left one changes its pose
     this.handPoses = Object.fromEntries(Object.entries(poses).map(([name, q]) => [name, q.map((v) => new THREE.Quaternion().fromArray(v))]));
+    this.handPoses.openR = this.handPoses.openL.map(({ x, y, z, w }) => new THREE.Quaternion(x, -y, -z, w));
     const fingers = (side) => [1, 2, 3, 4, 5].flatMap((f) => [1, 2, 3].map((j) => bone[`f${f}${j}${side}`]));
-    fingers('R').forEach((b, i) => b.quaternion.copy(this.handPoses.fistR[i]));
+    this.rightFingers = fingers('R');
+    this.rightFingers.forEach((b, i) => b.quaternion.copy(this.handPoses.fistR[i]));
     this.leftFingers = fingers('L');
     this.leftHand = 'restL';
     this.leftHandTime = 0; // since the last change
@@ -219,19 +260,44 @@ export class StarterRig {
       for (const side of 'RL') this.limb[from + side] = bone[to + side].position.clone().normalize();
     }
 
-    // Left arm and hand for resting on the hip
-    const armL = bone.foreL.position;
-    const foreL = bone.handL.position;
-    const elbowAxis = new THREE.Vector3().crossVectors(armL, foreL);
-    this.armRest = frame(armL, elbowAxis, new THREE.Quaternion()).invert();
-    this.foreRest = frame(foreL, elbowAxis, new THREE.Quaternion()).invert();
-    const { fingers: along, palm } = model.userData.hands.left;
-    const v3 = (a) => new THREE.Vector3().fromArray(a);
-    this.hipHand = frame(v3(HIP_HAND.fingers), v3(HIP_HAND.palm), new THREE.Quaternion())
-      .multiply(frame(v3(along), v3(palm), new THREE.Quaternion()).invert());
-    this.hipWrist = v3(HIP_HAND.wrist);
-    this.hipElbow = v3(HIP_HAND.elbow);
+    // Arms and legs that reach for a point
+    this.reaches = {};
+    for (const [upper, lower, end] of [['arm', 'fore', 'hand'], ['thigh', 'shin', 'foot']]) {
+      for (const side of 'RL') {
+        const parts = [bone[lower + side].position, bone[end + side].position];
+        const hinge = new THREE.Vector3().crossVectors(...parts);
+        this.reaches[upper + side] = {
+          bones: [bone[upper + side], bone[lower + side], bone[end + side]],
+          lengths: parts.map((part) => part.length()),
+          rests: parts.map((part) => frame(part, hinge, new THREE.Quaternion()).invert()),
+          axis: upper === 'arm' ? this.limb[lower + side] : null, // a forearm turns with the hand
+        };
+      }
+    }
+    const { left } = model.userData.hands;
+    const v3 = ([x, y, z], flip = 1) => new THREE.Vector3(x * flip, y, z);
+    const place = ({ wrist, fingers: along, palm, elbow }, side) => ({
+      wrist: v3(wrist),
+      elbow: v3(elbow),
+      turn: frame(v3(along), v3(palm), new THREE.Quaternion())
+        .multiply(frame(v3(left.fingers, side), v3(left.palm, side), new THREE.Quaternion()).invert()),
+    });
+    this.hipHand = place(HIP_HAND, 1);
     this.handOnHip = 0;
+
+    // Sitting on a car
+    const turned = ([x, y, z]) => new THREE.Quaternion().setFromEuler(new THREE.Euler(...[x, y, z].map(THREE.MathUtils.degToRad), 'YXZ'));
+    const { stand, cross } = SIT;
+    const shoe = turned([0, stand.yaw, 0]);
+    this.sit = {
+      time: 0,
+      hips: { turn: turned(SIT.turns.hips), calm: this.clips.stand.calm('hips') },
+      torso: TORSO.map((name) => ({ joint: bone[name], turn: turned(SIT.turns[name]), calm: this.clips.stand.calm(name) })),
+      stand: { ankle: v3(stand.ball).sub(_v.copy(bone.toeR.position).applyQuaternion(shoe)), knee: v3(stand.knee), foot: shoe },
+      cross: { ankle: v3(cross.ankle), knee: v3(cross.knee), foot: turned(cross.foot), swing: v3(cross.swing) },
+      left: place(SIT.left, 1),
+      right: place(SIT.right, -1),
+    };
 
     const chestRest = new THREE.Vector3();
     for (const b of [bone.neck, bone.head]) chestRest.add(b.position);
@@ -332,7 +398,8 @@ export class StarterRig {
   // `carry`: 1 = the right arm just carries the flag, 0 = it moves as recorded
   // `pole`: where the flag pole should point
   // `wind`: air rushing past her, `spin`: how much she turned since the last frame
-  update(dt, { yaw = 0, pitch = 0, attention = 0, carry = 1, pole = UP, wind = null, spin = 0 } = {}) {
+  // `seat`: she sits on a car, and this is how high its hood is under her (`hips`) and under her wrists (`left`, `right`)
+  update(dt, { yaw = 0, pitch = 0, attention = 0, carry = 1, pole = UP, wind = null, spin = 0, seat = null } = {}) {
     const { pose, layerPose, bone } = this;
     this.#advance(this.body, dt);
     this.#advance(this.signals, dt);
@@ -367,6 +434,7 @@ export class StarterRig {
       const w = 0.86 * smoothstep(this.carry, 0, 1);
       FLAG_ARM.forEach((name, i) => bone[name].quaternion.slerp(this.carryPose[i], w));
     }
+    if (seat) this.#sitDown(dt, seat.hips);
 
     _chest.multiplyQuaternions(bone.spine.quaternion, bone.belly.quaternion).multiply(bone.chest.quaternion);
     _chestPos.copy(bone.spine.position).applyQuaternion(bone.hips.quaternion).add(this.hip);
@@ -374,9 +442,13 @@ export class StarterRig {
     _part.multiplyQuaternions(bone.spine.quaternion, bone.belly.quaternion);
     _chestPos.add(_v.copy(bone.chest.position).applyQuaternion(_part));
     this.#look(dt, yaw, pitch, attention);
-    this.#aimPole(dt, pole);
-    this.#restHandOnHip(dt);
-    this.#moveFingers(dt);
+    if (seat) {
+      this.#sitLimbs(seat);
+    } else {
+      this.#aimPole(dt, pole);
+      this.#restHandOnHip(dt);
+      this.#moveFingers(dt);
+    }
     this.#swingHair(dt, wind, spin);
 
     // Back from "relative to the ground" to "relative to the hips"
@@ -471,32 +543,85 @@ export class StarterRig {
   #restHandOnHip(dt) {
     this.handOnHip += ((this.leftHand === 'hipL' ? 1 : 0) - this.handOnHip) * this.#ease(7, dt);
     if (this.handOnHip < 0.01) return;
+    const hips = this.bone.hips.quaternion;
+    _goal.copy(this.hipHand.wrist).applyQuaternion(hips).add(this.hip);
+    _side.copy(this.hipHand.elbow).applyQuaternion(hips);
+    _end.multiplyQuaternions(hips, this.hipHand.turn);
+    this.#reachArm('L', _goal, _side, _end, smoothstep(this.handOnHip, 0, 1));
+  }
+
+  // Hips on the hood, the upper body turned to the side. She breathes and shifts her weight a little.
+  #sitDown(dt, seat) {
+    const { bone, sit } = this;
+    sit.time += dt;
+    const breath = Math.sin((sit.time / SIT.breath) * Math.PI * 2);
+    for (const { joint, turn, calm } of sit.torso) {
+      _part.multiplyQuaternions(calm, joint.quaternion);
+      joint.quaternion.copy(_identity).slerp(_part, SIT.sway).premultiply(turn);
+    }
+    bone.chest.quaternion.multiply(_turn.setFromAxisAngle(_v.set(1, 0, 0), -0.014 * breath));
+    bone.clavR.quaternion.multiply(_turn.setFromAxisAngle(_v.set(0, 0, 1), -0.03 * breath));
+    bone.clavL.quaternion.multiply(_turn.setFromAxisAngle(_v.set(0, 0, 1), 0.03 * breath));
+    const { turn, calm } = sit.hips;
+    _part.multiplyQuaternions(calm, bone.hips.quaternion);
+    bone.hips.quaternion.copy(_identity).slerp(_part, SIT.shift).premultiply(turn);
+    // The recorded hips move around x = z = 0
+    this.hip.set(this.hip.x * SIT.shift, seat + SIT.hips, this.hip.z * SIT.shift);
+    bone.hips.position.copy(this.hip);
+  }
+
+  // One foot on the ground, the other leg crossed over, both hands on the hood
+  #sitLimbs(seat) {
+    const { bone, sit, handPoses } = this;
+    const { stand, cross } = sit;
+    _base.copy(bone.hips.quaternion);
+    _root.copy(bone.thighR.position).applyQuaternion(_base).add(this.hip);
+    this.#reach('thighR', stand.ankle, stand.knee, stand.foot);
+    bone.toeR.quaternion.identity();
+    _root.copy(bone.thighL.position).applyQuaternion(_base).add(this.hip);
+    const swing = Math.sin(sit.time * 1.9) * (0.6 + 0.4 * Math.sin(sit.time * 0.43));
+    this.#reach('thighL', _goal.copy(cross.ankle).add(this.hip).addScaledVector(cross.swing, swing), cross.knee, _identity);
+    bone.footL.quaternion.copy(cross.foot).multiply(_turn.setFromAxisAngle(_v.set(1, 0, 0), 0.05 * swing));
+    bone.toeL.quaternion.identity();
+
+    for (const [side, { wrist, elbow, turn }, height] of [['L', sit.left, seat.left], ['R', sit.right, seat.right]]) {
+      this.#reachArm(side, _goal.copy(wrist).setY(height), elbow, turn);
+    }
+    this.leftFingers.forEach((b, i) => b.quaternion.copy(handPoses.openL[i]));
+    this.rightFingers.forEach((b, i) => b.quaternion.copy(handPoses.openR[i]));
+  }
+
+  // Bring a hand to `goal`, turned like `turn`, with the elbow towards `bend`
+  #reachArm(side, goal, bend, turn, w = 1) {
     const { bone } = this;
-    const w = smoothstep(this.handOnHip, 0, 1);
-    _shoulder.copy(bone.clavL.position).applyQuaternion(_chest).add(_chestPos);
-    _part.multiplyQuaternions(_chest, bone.clavL.quaternion);
-    _shoulder.add(_v.copy(bone.armL.position).applyQuaternion(_part));
-    _hipsPos.copy(this.hipWrist).applyQuaternion(bone.hips.quaternion).add(this.hip);
-    const upper = bone.foreL.position.length();
-    const lower = bone.handL.position.length();
-    _axis.subVectors(_hipsPos, _shoulder);
-    const reach = Math.min(_axis.length(), (upper + lower) * 0.995);
+    _root.copy(bone[`clav${side}`].position).applyQuaternion(_chest).add(_chestPos);
+    _base.multiplyQuaternions(_chest, bone[`clav${side}`].quaternion);
+    _root.add(_v.copy(bone[`arm${side}`].position).applyQuaternion(_base));
+    this.#reach(`arm${side}`, goal, bend, turn, w);
+  }
+
+  // Bend an arm or a leg that hangs from _root, turned like _base, until its end is at `goal`
+  #reach(limb, goal, bend, turn, w = 1) {
+    const { bones, lengths: [upper, lower], rests, axis } = this.reaches[limb];
+    _axis.subVectors(goal, _root);
+    const reach = Math.min(_axis.length(), (upper + lower) * 0.998);
     _axis.normalize();
     const along = (upper * upper + reach * reach - lower * lower) / (2 * reach);
-    _elbow.copy(this.hipElbow).applyQuaternion(bone.hips.quaternion).projectOnPlane(_axis).normalize();
-    _elbow.multiplyScalar(Math.sqrt(Math.max(0, upper * upper - along * along))).addScaledVector(_axis, along); // from the shoulder
-    _from.copy(_axis).multiplyScalar(reach).sub(_elbow); // from the elbow to the wrist
-    _to.crossVectors(_elbow, _from);
+    _bent.copy(bend).projectOnPlane(_axis).normalize();
+    _bent.multiplyScalar(Math.sqrt(Math.max(0, upper * upper - along * along))).addScaledVector(_axis, along); // the elbow or knee
+    _from.copy(_axis).multiplyScalar(reach).sub(_bent); // from there to the end
+    _to.crossVectors(_bent, _from);
 
-    frame(_elbow, _to, _upper).multiply(this.armRest);
-    frame(_from, _to, _fore).multiply(this.foreRest);
-    _hand.multiplyQuaternions(bone.hips.quaternion, this.hipHand);
-    // Most of the turn of the hand happens in the forearm
-    const twist = twistOf(_turn.copy(_fore).invert().multiply(_hand), this.limb.foreL);
-    _fore.multiply(_turn.setFromAxisAngle(this.limb.foreL, twist * 0.88));
-    bone.armL.quaternion.slerp(_part.invert().multiply(_upper), w);
-    bone.foreL.quaternion.slerp(_upper.invert().multiply(_fore), w);
-    bone.handL.quaternion.slerp(_fore.invert().multiply(_hand), w);
+    frame(_bent, _to, _upper).multiply(rests[0]);
+    frame(_from, _to, _lower).multiply(rests[1]);
+    if (axis) {
+      // Most of the turn of the hand happens in the forearm
+      const twist = twistOf(_part.copy(_lower).invert().multiply(turn), axis);
+      _lower.multiply(_turn.setFromAxisAngle(axis, twist * 0.88));
+    }
+    bones[0].quaternion.slerp(_part.copy(_base).invert().multiply(_upper), w);
+    bones[1].quaternion.slerp(_upper.invert().multiply(_lower), w);
+    bones[2].quaternion.slerp(_lower.invert().multiply(turn), w);
   }
 
   #moveFingers(dt) {

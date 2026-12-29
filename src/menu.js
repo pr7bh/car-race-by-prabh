@@ -172,11 +172,6 @@ export class Menu {
     return false;
   }
 
-  setSound(on) {
-    $('menu-sound').textContent = on ? 'Sound on' : 'Sound off';
-    $('menu-sound').setAttribute('aria-pressed', String(on));
-  }
-
   // Show the current choices: { track, car, laps, difficulty, traffic }
   update(choices) {
     this.choices = choices;
