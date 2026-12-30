@@ -899,19 +899,50 @@ kbd {
   pointer-events: none;
 }
 
+/* In the race every icon is filled with a color of its own (--fill) and has nothing behind it. A dark edge keeps it
+   readable on snow and sky. */
+.hud-btn,
+.t-btn { color: var(--fill); }
+
+.hud-btn .icon,
+.t-btn .icon {
+  --rim: rgba(6, 7, 13, 0.82);
+  overflow: visible;
+  stroke: var(--rim);
+  stroke-width: 4;
+  stroke-linejoin: round;
+  paint-order: stroke;
+}
+
 .icon-sprite { position: absolute; }
+symbol { overflow: visible; }
 
 /* A switch shows the icon for its state */
 [aria-pressed="true"] > .when-off,
 [aria-pressed="false"] > .when-on { display: none; }
-[data-sound] > .when-off { opacity: 0.6; }
+.tool-btn[data-sound] > .when-off { opacity: 0.6; }
 
 .icon-btn.hud-btn {
   display: grid;
   place-items: center;
   width: 46px;
   padding: 0;
-  font-size: 20px;
+  background: none;
+  clip-path: none;
+  font-size: 26px;
+}
+
+#btn-cam { --fill: var(--nitro); }
+#btn-mute { --fill: var(--go); }
+#btn-mute[aria-pressed="false"] { --fill: var(--muted); }
+#btn-full { --fill: var(--gold); }
+#btn-pause { --fill: #ff4a3d; }
+
+.icon-btn.hud-btn:focus-visible { outline: 2px solid var(--paper); outline-offset: -2px; color: var(--fill); }
+.hud-buttons .hud-btn:active { color: var(--paper); transform: scale(0.9); }
+
+@media (hover: hover) {
+  .hud-buttons .hud-btn:hover { color: var(--paper); }
 }
 
 .minimap-wrap {
@@ -1119,9 +1150,7 @@ kbd {
   align-items: flex-end;
 }
 
-.touch-row-top.left {
-  justify-content: flex-start;
-}
+.touch-row-top.left { align-self: stretch; }
 
 .t-btn {
   display: inline-flex;
@@ -1129,29 +1158,24 @@ kbd {
   justify-content: center;
   width: 68px;
   height: 68px;
-  background: rgba(6, 7, 13, 0.5);
-  clip-path: polygon(12px 0, 100% 0, calc(100% - 12px) 100%, 0 100%);
-  font-size: 40px; /* of the icon */
+  font-size: 54px; /* of the icon */
   touch-action: none;
-  transition: transform 0.06s ease, background 0.06s ease;
+  transition: transform 0.06s ease, color 0.06s ease;
 }
 
-.t-btn.t-sm {
-  height: 54px;
-  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
-}
-
-.t-btn.t-drift { width: 88px; background: rgba(255, 197, 49, 0.72); color: #1b1200; }
-.t-btn.t-nitro { width: 112px; background: rgba(0, 140, 210, 0.74); }
-.t-btn.t-gas { width: 88px; background: rgba(16, 150, 70, 0.76); font-size: 46px; }
-.t-btn.t-brk { width: 76px; height: 60px; background: rgba(196, 18, 12, 0.72); }
+.t-btn.t-sm { height: 54px; }
+.t-btn.t-steer { --fill: #ff8a1f; }
+.t-btn.t-nitro { --fill: var(--nitro); flex: 1; } /* as wide as both arrows below it */
+.t-btn.t-drift { --fill: var(--gold); width: 88px; }
+.t-btn.t-gas { --fill: var(--go); width: 88px; font-size: 60px; }
+.t-btn.t-brk { --fill: var(--red); width: 76px; height: 60px; }
 #t-right .icon { transform: scaleX(-1); }
 
 .t-btn.pressed,
 .t-btn:active {
-  transform: scale(0.93);
-  background: var(--paper);
-  color: var(--ink);
+  --mark: var(--fill);
+  transform: scale(0.88);
+  color: var(--paper);
 }
 
 @media (pointer: coarse), (hover: none) {
@@ -1216,6 +1240,7 @@ kbd {
 @media (max-width: 380px) {
   .t-btn.t-steer { width: 58px; height: 62px; }
   .t-btn.t-gas { width: 74px; height: 62px; }
+  .t-btn.t-drift { width: 74px; }
   .t-btn.t-brk { width: 62px; }
 
   /* Position and lap beside four buttons */
@@ -1291,6 +1316,7 @@ kbd {
   .dial-gear { font-size: 30px; }
   .t-btn.t-steer { width: 66px; height: 60px; }
   .t-btn.t-gas { width: 80px; height: 60px; }
+  .t-btn.t-drift { width: 80px; }
   .t-btn.t-brk { height: 54px; }
 }
 
