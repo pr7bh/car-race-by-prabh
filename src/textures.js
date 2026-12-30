@@ -7,25 +7,16 @@ function makeCanvas(w, h) {
   return c;
 }
 
-// High-res PBR asphalt set: diffuse + bumpMap + roughnessMap
-export function createAsphaltPBR(theme = 'day') {
+// The road over its whole width, about 21 m long: worn tar with lines. Its fine grain is added in the shader
+// (see asphalt.js).
+export function createRoadTexture(theme = 'day') {
   const S = 1024;
-  const diffC = makeCanvas(S, S);
-  const bumpC = makeCanvas(S, S);
-  const roughC = makeCanvas(S, S);
-  const d = diffC.getContext('2d');
-  const b = bumpC.getContext('2d');
-  const r = roughC.getContext('2d');
-
-  // Base diffuse
+  const canvas = makeCanvas(S, S);
+  const d = canvas.getContext('2d');
   d.fillStyle = theme === 'night' ? '#171b25' : theme === 'alpine' ? '#292e38' : '#2d323c';
   d.fillRect(0, 0, S, S);
-  b.fillStyle = '#808080';
-  b.fillRect(0, 0, S, S);
-  r.fillStyle = theme === 'night' ? '#929292' : '#cfcfcf';
-  r.fillRect(0, 0, S, S);
 
-  // Macro asphalt tonal weathering patches
+  // Lighter and darker patches
   for (let i = 0; i < 65; i++) {
     const x = Math.random() * S;
     const y = Math.random() * S;
@@ -35,101 +26,58 @@ export function createAsphaltPBR(theme = 'day') {
     g.addColorStop(1, 'rgba(0,0,0,0)');
     d.fillStyle = g;
     d.fillRect(x - rad, y - rad, rad * 2, rad * 2);
-
-    // Night damp puddle reflections
-    if (theme === 'night' && Math.random() > 0.6) {
-      const rg = r.createRadialGradient(x, y, 4, x, y, rad * 0.7);
-      rg.addColorStop(0, 'rgba(42,42,42,0.85)');
-      rg.addColorStop(1, 'rgba(146,146,146,0)');
-      r.fillStyle = rg;
-      r.fillRect(x - rad, y - rad, rad * 2, rad * 2);
-    }
   }
-
-  // Realistic fine stone aggregate (shared between diffuse & bump!)
-  for (let i = 0; i < 42000; i++) {
-    const x = Math.random() * S;
-    const y = Math.random() * S;
-    const sz = 1 + Math.random() * 2.4;
+  for (let i = 0; i < 20000; i++) {
     const v = 22 + Math.floor(Math.random() * 62);
-    d.fillStyle = `rgba(${v},${v + 2},${v + 6},0.34)`;
-    d.fillRect(x, y, sz, sz);
-
-    const bv = 95 + Math.floor(Math.random() * 75);
-    b.fillStyle = `rgba(${bv},${bv},${bv},0.45)`;
-    b.fillRect(x, y, sz, sz);
+    const size = 1 + Math.random() * 2.4;
+    d.fillStyle = `rgba(${v},${v + 2},${v + 6},0.14)`;
+    d.fillRect(Math.random() * S, Math.random() * S, size, size);
   }
 
-  // Subtle longitudinal rubber tire grooves (slightly smoother/shinier in roughnessMap)
-  const grooveD = d.createLinearGradient(0, 0, S, 0);
-  grooveD.addColorStop(0.0, 'rgba(0,0,0,0.28)');
-  grooveD.addColorStop(0.16, 'rgba(0,0,0,0.02)');
-  grooveD.addColorStop(0.30, 'rgba(0,0,0,0.24)');
-  grooveD.addColorStop(0.50, 'rgba(255,255,255,0.04)');
-  grooveD.addColorStop(0.70, 'rgba(0,0,0,0.24)');
-  grooveD.addColorStop(0.84, 'rgba(0,0,0,0.02)');
-  grooveD.addColorStop(1.0, 'rgba(0,0,0,0.28)');
-  d.fillStyle = grooveD;
+  // Rubber where the tires run
+  const rubber = d.createLinearGradient(0, 0, S, 0);
+  for (const [at, color] of [[0, 'rgba(0,0,0,0.28)'], [0.16, 'rgba(0,0,0,0.02)'], [0.3, 'rgba(0,0,0,0.24)'], [0.5, 'rgba(255,255,255,0.04)'], [0.7, 'rgba(0,0,0,0.24)'], [0.84, 'rgba(0,0,0,0.02)'], [1, 'rgba(0,0,0,0.28)']]) rubber.addColorStop(at, color);
+  d.fillStyle = rubber;
   d.fillRect(0, 0, S, S);
 
-  const grooveR = r.createLinearGradient(0, 0, S, 0);
-  grooveR.addColorStop(0.0, 'rgba(235,235,235,0.45)');
-  grooveR.addColorStop(0.30, 'rgba(110,110,110,0.55)');
-  grooveR.addColorStop(0.50, 'rgba(210,210,210,0.25)');
-  grooveR.addColorStop(0.70, 'rgba(110,110,110,0.55)');
-  grooveR.addColorStop(1.0, 'rgba(235,235,235,0.45)');
-  r.fillStyle = grooveR;
-  r.fillRect(0, 0, S, S);
-
-  // Crisp subtle tar expansion seams
-  d.strokeStyle = 'rgba(10,12,16,0.35)';
-  d.lineWidth = 2;
-  for (let i = 0; i < 6; i++) {
-    const sy = 80 + i * 165;
+  // A few cracks. They wander, and none of them runs all the way across.
+  d.lineCap = 'round';
+  for (const [from, to, at] of [[60, 470, 210], [560, 900, 700], [300, 640, 890]]) {
+    let y = at;
     d.beginPath();
-    d.moveTo(0, sy);
-    for (let sx = 64; sx <= S; sx += 64) {
-      d.lineTo(sx, sy + (Math.random() - 0.5) * 14);
+    d.moveTo(from, y);
+    for (let x = from + 7; x <= to; x += 7) {
+      y += (Math.random() - 0.5) * 7 + (at - y) * 0.03;
+      d.lineTo(x, y);
     }
+    d.strokeStyle = 'rgba(8, 9, 12, 0.32)';
+    d.lineWidth = 1.6;
     d.stroke();
   }
 
-  // Painted edge lines (slightly glossy!)
-  const edgeCol = theme === 'night' ? '#4df4ff' : '#f4f6fa';
-  d.fillStyle = edgeCol;
+  // Lines along the edges, and a dashed one in the middle
+  d.fillStyle = theme === 'night' ? '#4df4ff' : '#f4f6fa';
   d.fillRect(28, 0, 22, S);
   d.fillRect(S - 50, 0, 22, S);
-  r.fillStyle = '#555555';
-  r.fillRect(28, 0, 22, S);
-  r.fillRect(S - 50, 0, 22, S);
-
-  // Subtle inner racing pinstripe
   d.fillStyle = theme === 'night' ? 'rgba(255,47,168,0.55)' : 'rgba(255,255,255,0.22)';
   d.fillRect(62, 0, 6, S);
   d.fillRect(S - 68, 0, 6, S);
-
-  // Crisp dashed center markings
   d.fillStyle = theme === 'night' ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.86)';
-  for (let y = 0; y < S; y += 256) {
-    d.fillRect(S / 2 - 10, y + 36, 20, 136);
-    r.fillStyle = '#5c5c5c';
-    r.fillRect(S / 2 - 10, y + 36, 20, 136);
+  for (let y = 0; y < S; y += 256) d.fillRect(S / 2 - 10, y + 36, 20, 136);
+
+  // Traffic wears the paint off
+  for (let i = 0; i < 16000; i++) {
+    const x = [28, S / 2 - 10, S - 50][i % 3] + Math.random() * 22;
+    d.fillStyle = `rgba(34, 38, 46, ${0.06 + Math.random() ** 2 * 0.34})`;
+    d.fillRect(x, Math.random() * S, 1, 1 + Math.random() * 2);
   }
 
-  const wrap = (canvas, isColor) => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.anisotropy = 16;
-    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  };
-
-  return {
-    map: wrap(diffC, true),
-    bumpMap: wrap(bumpC, false),
-    roughnessMap: wrap(roughC, false),
-  };
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 16;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 export function createCarbonTexture() {
@@ -187,51 +135,98 @@ export function createCurbTexture(colorA = '#e32626', colorB = '#f6f7fb') {
   return tex;
 }
 
+// Guardrail of three steel beams, one above the other, bolted to posts. The picture shows 8 meters of it, 1.4
+// meters high.
 export function createBarrierPBR(theme = 'day') {
-  const diffC = makeCanvas(256, 512);
-  const bumpC = makeCanvas(256, 512);
-  const d = diffC.getContext('2d');
-  const b = bumpC.getContext('2d');
+  const W = 1024;
+  const H = 192;
+  const night = theme === 'night';
+  const M = W / 8; // pixels per meter along the rail
+  const row = (h) => (1 - h / 1.4) * H;
+  const rgb = (values) => `rgb(${values.map((v) => Math.round(v * 255)).join()})`;
+  const [color, normal] = [makeCanvas(W, H), makeCanvas(W, H)];
+  const [c, n] = [color.getContext('2d'), normal.getContext('2d')];
 
-  d.fillStyle = theme === 'night' ? '#1c2335' : '#ced6e0';
-  d.fillRect(0, 0, 256, 512);
-  b.fillStyle = '#808080';
-  b.fillRect(0, 0, 256, 512);
+  // In the dark behind the beams stands a post every two meters
+  c.fillStyle = '#121213';
+  c.fillRect(0, 0, W, H);
+  c.fillStyle = '#6b6b70';
+  for (let x = 0; x <= 8; x += 2) c.fillRect((x - 0.06) * M, 0, 0.12 * M, H);
+  n.fillStyle = '#8080ff';
+  n.fillRect(0, 0, W, H);
 
-  // Corrugated steel W-beam rails
-  for (const ry of [60, 140, 210]) {
-    d.fillStyle = theme === 'night' ? '#0f1422' : '#8d99a8';
-    d.fillRect(ry, 0, 16, 512);
-    d.fillStyle = theme === 'night' ? '#313d59' : '#e8edf2';
-    d.fillRect(ry + 16, 0, 10, 512);
-    b.fillStyle = '#383838';
-    b.fillRect(ry, 0, 16, 512);
-    b.fillStyle = '#d8d8d8';
-    b.fillRect(ry + 16, 0, 12, 512);
+  const HALF = 0.185;
+  const metal = night ? [0.42, 0.44, 0.48] : [0.69, 0.72, 0.75];
+  for (const [beam, middle] of [0.25, 0.7, 1.15].entries()) {
+    const top = Math.ceil(row(middle + HALF) - 0.5);
+    const bottom = Math.floor(row(middle - HALF) - 0.5);
+    for (let y = top; y <= bottom; y++) {
+      const angle = Math.PI * 2 * ((1 - (y + 0.5) / H) * 1.4 - middle) / HALF; // folded like a W
+      const shade = 0.68 + 0.32 * Math.sqrt(0.5 - 0.5 * Math.cos(angle));
+      const slope = -0.62 * Math.sin(angle);
+      const length = Math.hypot(slope, 1);
+      n.fillStyle = rgb([0.5, slope / length * 0.5 + 0.5, 0.5 / length + 0.5]);
+      n.fillRect(0, y, W, 1);
+      const paints = beam === 2 && !night ? [[0.82, 0.105, 0.085], [0.95, 0.95, 0.93]] : [metal, metal];
+      for (let x = 0; x < 8; x += 2) {
+        c.fillStyle = rgb(paints[(x / 2) % 2].map((v) => v * shade));
+        c.fillRect(x * M, y, 2 * M, 1);
+      }
+    }
+    c.fillStyle = 'rgba(0, 0, 0, 0.6)'; // one beam ends, the next one begins
+    for (const x of [3, 7]) c.fillRect((x - 0.012) * M, top, 0.024 * M, bottom - top + 1);
+    if (night && beam === 1) {
+      c.fillStyle = rgb([0.07, 0.6, 0.72]); // reflectors
+      for (let x = 0.5; x < 8; x++) c.fillRect((x - 0.09) * M, row(middle + 0.037), 0.18 * M, (0.074 / 1.4) * H);
+    }
+    for (let x = 0; x <= 8; x += 2) { // bolts
+      c.fillStyle = '#58585b';
+      const round = n.createLinearGradient((x - 0.03) * M, 0, (x + 0.03) * M, 0);
+      round.addColorStop(0, '#4780f2');
+      round.addColorStop(1, '#b980f2');
+      n.fillStyle = round;
+      for (const ctx of [c, n]) {
+        ctx.beginPath();
+        ctx.arc(x * M, row(middle), 0.03 * M, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
 
-  // Painted sponsor/safety stripe along top edge
-  for (let y = 0; y < 512; y += 128) {
-    d.fillStyle = theme === 'night'
-      ? (y % 256 === 0 ? '#00d9ff' : '#2a3350')
-      : (y % 256 === 0 ? '#e62e2d' : '#f4f6f9');
-    d.fillRect(0, y, 36, 128);
-    // Steel post rivets
-    d.fillStyle = '#242a36';
-    d.fillRect(40, y + 60, 12, 12);
-    b.fillStyle = '#222222';
-    b.fillRect(40, y + 60, 12, 12);
+  // Dirt: large soft stains, and fine scratches along the beams. Both fit together at the ends of the picture.
+  c.globalCompositeOperation = 'multiply';
+  for (const [across, down, darkest] of [[14, 6, 0.84], [24, 66, 0.92]]) {
+    const small = makeCanvas(across + 1, down);
+    const s = small.getContext('2d');
+    for (let i = 0; i < across * down; i++) {
+      s.fillStyle = rgb(Array(3).fill(darkest + (1 - darkest) * Math.random()));
+      const x = i % across;
+      for (const place of x ? [x] : [0, across]) s.fillRect(place, Math.floor(i / across), 1, 1);
+    }
+    c.drawImage(small, 0.5, 0.5, across, down - 1, 0, 0, W, H);
+  }
+  c.globalCompositeOperation = 'source-over';
+
+  // Black marks where cars have touched it
+  for (let i = 0; i < 9; i++) {
+    const [x, y, long] = [Math.random() * W, H * (0.25 + Math.random() * 0.5), 60 + Math.random() * 180];
+    const mark = c.createLinearGradient(x, 0, x + long, 0);
+    mark.addColorStop(0, 'rgba(15,15,18,0)');
+    mark.addColorStop(0.3, `rgba(15,15,18,${0.15 + Math.random() * 0.3})`);
+    mark.addColorStop(1, 'rgba(15,15,18,0)');
+    c.fillStyle = mark;
+    c.fillRect(x, y, long, 2 + Math.random() * 5);
   }
 
-  const wrap = (canvas, isColor) => {
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.anisotropy = 8;
-    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
+  const wrap = (canvas) => {
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.anisotropy = 8;
+    return texture;
   };
-  return { map: wrap(diffC, true), bumpMap: wrap(bumpC, false) };
+  const map = wrap(color);
+  map.colorSpace = THREE.SRGBColorSpace;
+  return { map, normalMap: wrap(normal) };
 }
 
 export function createGroundTexture(baseColor, altColor, gridLine = null) {
@@ -335,6 +330,29 @@ export function createBuildingWindowTexture(accent = '#00f0ff') {
   return tex;
 }
 
+// Number plate, 52 x 11 cm
+export function createPlateTexture(text) {
+  const canvas = makeCanvas(416, 90);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#15161a';
+  ctx.fillRect(0, 0, 416, 90);
+  ctx.fillStyle = '#eef0ee';
+  ctx.fillRect(4, 4, 408, 82);
+  ctx.fillStyle = '#1d4fa8';
+  ctx.fillRect(4, 4, 34, 82);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 18px Saira, sans-serif';
+  ctx.fillText('GT', 21, 76);
+  ctx.fillStyle = '#101114';
+  ctx.font = '700 70px Saira, sans-serif';
+  ctx.fillText(text, 226, 70, 350);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.anisotropy = 8;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function createContactShadowTexture() {
   const W = 64;
   const H = 128;
@@ -355,61 +373,6 @@ export function createContactShadowTexture() {
 }
 
 // Soft feathered dual-projector LED headlight ground projection (zero hard box edges!)
-export function createHeadlightConeTexture() {
-  const W = 256;
-  const H = 512;
-  const c = makeCanvas(W, H);
-  const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, W, H);
-
-  // Two soft overlapping elliptical projector cones fanning forward (+Z maps bottom->top)
-  const drawBeam = (baseX, spreadX) => {
-    const g = ctx.createLinearGradient(0, H, 0, 0);
-    g.addColorStop(0.0, 'rgba(235, 248, 255, 0.58)');
-    g.addColorStop(0.18, 'rgba(220, 242, 255, 0.34)');
-    g.addColorStop(0.55, 'rgba(195, 232, 255, 0.12)');
-    g.addColorStop(1.0, 'rgba(180, 225, 255, 0.0)');
-    ctx.fillStyle = g;
-
-    ctx.beginPath();
-    ctx.moveTo(baseX - 10, H);
-    ctx.quadraticCurveTo(spreadX - 58, H * 0.42, spreadX - 78, 0);
-    ctx.lineTo(spreadX + 78, 0);
-    ctx.quadraticCurveTo(spreadX + 58, H * 0.42, baseX + 10, H);
-    ctx.closePath();
-    ctx.fill();
-  };
-
-  // Use subtle radial blur masking for buttery soft lateral falloff
-  ctx.filter = 'blur(14px)';
-  drawBeam(W * 0.36, W * 0.30);
-  drawBeam(W * 0.64, W * 0.70);
-  ctx.filter = 'none';
-
-  // Soft outer vignette fade so zero edge ever touches canvas bounds
-  ctx.globalCompositeOperation = 'destination-in';
-  const maskX = ctx.createLinearGradient(0, 0, W, 0);
-  maskX.addColorStop(0.0, 'rgba(0,0,0,0)');
-  maskX.addColorStop(0.18, 'rgba(0,0,0,1)');
-  maskX.addColorStop(0.82, 'rgba(0,0,0,1)');
-  maskX.addColorStop(1.0, 'rgba(0,0,0,0)');
-  ctx.fillStyle = maskX;
-  ctx.fillRect(0, 0, W, H);
-
-  const maskY = ctx.createLinearGradient(0, 0, 0, H);
-  maskY.addColorStop(0.0, 'rgba(0,0,0,0)');
-  maskY.addColorStop(0.18, 'rgba(0,0,0,1)');
-  maskY.addColorStop(0.95, 'rgba(0,0,0,1)');
-  maskY.addColorStop(1.0, 'rgba(0,0,0,0)');
-  ctx.fillStyle = maskY;
-  ctx.fillRect(0, 0, W, H);
-  ctx.globalCompositeOperation = 'source-over';
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 export function createUnderglowTexture() {
   const c = makeCanvas(128, 256);
   const ctx = c.getContext('2d');
@@ -423,6 +386,29 @@ export function createUnderglowTexture() {
   ctx.fillRect(0, 0, 206, 256);
   ctx.restore();
   return new THREE.CanvasTexture(c);
+}
+
+// Round lamp made of many LEDs, in white
+export function createLedTexture() {
+  const c = makeCanvas(256, 256);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#3a3a3a';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let row = -10; row <= 10; row++) {
+    for (let col = -11; col <= 11; col++) {
+      const x = 128 + (col + (row & 1) * 0.5) * 12.5;
+      const y = 128 + row * 10.8;
+      const led = ctx.createRadialGradient(x, y, 0, x, y, 6);
+      led.addColorStop(0, '#ffffff');
+      led.addColorStop(0.45, '#f2f2f2');
+      led.addColorStop(1, 'rgba(90, 90, 90, 0)');
+      ctx.fillStyle = led;
+      ctx.fillRect(x - 6, y - 6, 12, 12);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 export function createCheckerTexture() {

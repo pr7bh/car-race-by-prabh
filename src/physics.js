@@ -223,7 +223,7 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
         if (effects) {
           const x = racer.pos.x + q.right.x * sign * 1.2;
           const z = racer.pos.z + q.right.z * sign * 1.2;
-          if (vn > HEAVY) effects.emitDebrisBurst(x, racer.pos.y, z, racer.color, racer.color, 24);
+          if (vn > HEAVY) effects.emitDebrisBurst(x, racer.pos.y, z, racer.color, racer.color, 34, racer);
           else effects.emitSparkBurst(x, racer.pos.y, z, 9);
         }
         if (racer.isPlayer && onImpact) onImpact(Math.min(1, vn / 24), vn > HEAVY);
@@ -329,7 +329,6 @@ export function stepCarPhysics(racer, controls, track, dt, effects, onImpact, ra
   m.turnWheels(racer.wheelSpin, racer.steerVisual);
 
   racer.braking = controls.brake > 0 || isDriftingInput;
-  m.tailMat.color.setHex(racer.braking ? 0xff2222 : 0x700c0c);
 
   m.burn(racer.boosting, dt);
 

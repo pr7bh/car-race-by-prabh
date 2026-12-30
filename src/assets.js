@@ -19,9 +19,14 @@ const cache = {
   carPromises: {},
   marshal: null,
   marshalPromise: null,
+  traffic: null,
+  trafficPromise: null,
   hdri: {},
   hdriPromises: {},
   pbr: {},
+  pictures: {},
+  driver: null,
+  driverPromise: null,
 };
 
 const CAR_GLB_URLS = {
@@ -134,6 +139,46 @@ export function preloadMarshal() {
   return withTimeout(loadMarshal(), 12000, null);
 }
 
+// The everyday cars, all in one file. They are not needed before the first race, so nothing waits for them
+// until then. Resolves to null if they can't be loaded; there is no traffic then, and the next race tries again.
+export function loadTraffic() {
+  if (cache.traffic) return Promise.resolve(cache.traffic);
+  cache.trafficPromise ??= gltfLoader.loadAsync('/models/traffic.glb').then(({ scene }) => {
+    const kinds = {};
+    let map = null;
+    for (const node of scene.children) {
+      kinds[node.name] = { ...node.userData };
+      for (const mesh of node.children) {
+        kinds[node.name][mesh.name.split('-')[1]] = mesh.geometry;
+        map ??= mesh.material.map;
+      }
+    }
+    return (cache.traffic = { kinds, map });
+  }).catch((err) => {
+    console.warn('Traffic failed to load:', err);
+    cache.trafficPromise = null;
+    return null;
+  });
+  return cache.trafficPromise;
+}
+
+export const getTrafficModels = () => cache.traffic;
+
+// The people at the wheel. Resolves to null if they can't be loaded; the cars are empty then.
+export function loadDriver() {
+  cache.driverPromise ??= gltfLoader.loadAsync('/models/driver.glb').then(({ scene }) => {
+    scene.traverse((o) => { if (o.isMesh) cache.driver = o.geometry; });
+    return cache.driver;
+  }).catch((err) => {
+    console.warn('Drivers failed to load:', err);
+    cache.driverPromise = null;
+    return null;
+  });
+  return cache.driverPromise;
+}
+
+export const getDriverModel = () => cache.driver;
+
 // Night tracks reflect city lights from a photo, day tracks reflect their own sky (see main.js)
 const HDRI_URLS = {
   neon: '/hdri/night.hdr',
@@ -200,11 +245,25 @@ export function getPBRSet(name, repeatX = 1, repeatY = 1) {
   set.ready = Promise.all([
     load('map', 'diff', true, MAX_ANISO),
     load('normalMap', 'nor', false, MAX_ANISO),
-    load('roughnessMap', 'rough', false, Math.max(2, MAX_ANISO >> 1)),
   ]);
   cache.pbr[key] = set;
   return set;
 }
+
+// A picture on its own. `userData.ready` resolves when it is here, or if it can't be loaded.
+function getPicture(name, isColor, aniso) {
+  if (!cache.pictures[name]) {
+    const ready = new Promise((resolve) => { cache.pictures[name] = loadTex(`/textures/${name}.webp`, isColor, 1, 1, aniso, resolve); });
+    cache.pictures[name].userData.ready = ready;
+  }
+  return cache.pictures[name];
+}
+
+// Fine grain of asphalt, as large as in reality. Red and green: the normal, blue: how light the stones are.
+export const getAsphaltGrain = () => getPicture('asphalt_grain', false, MAX_ANISO);
+
+// Small films of the spectators (see createCrowd)
+export const getCrowdFilm = () => getPicture('crowd', true, 2);
 
 // Progress-tracked preloader for smooth, stall-free startup experience
 export async function preloadAllGameAssets(onProgress = () => {}) {
@@ -213,7 +272,7 @@ export async function preloadAllGameAssets(onProgress = () => {}) {
     { label: 'Rolling out the cars', run: () => preloadCarModel('apex911') },
     { label: 'Rolling out the cars', run: () => preloadCarModel('valkyrie') },
     { label: 'Calling the race starter', run: () => preloadMarshal() },
-    { label: 'Laying the asphalt', run: () => withTimeout(getPBRSet('asphalt', 5, 5).ready, 8000) },
+    { label: 'Laying the asphalt', run: () => withTimeout(getAsphaltGrain().userData.ready, 8000) },
     { label: 'Planting the trees', run: () => withTimeout(Promise.all([getPBRSet('grass', 60, 60).ready, getPBRSet('bark', 1, 3).ready]), 8000) },
   ];
 

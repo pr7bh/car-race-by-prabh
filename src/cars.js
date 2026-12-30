@@ -1,18 +1,19 @@
 import * as THREE from 'three';
 import { getCarTemplate } from './assets.js';
 import { mergeMeshes } from './batching.js';
+import { createDriver } from './driver.js';
+import { createBulb, createCover, createHeadlights, createLampState, createPhotoLens, createTailLens, LAMPS } from './lamps.js';
 import { createNitro } from './nitro.js';
-import { createWheels, WHEELS } from './wheels.js';
+import { createWheels, ROAD_HEIGHT, WHEELS } from './wheels.js';
 import {
   createCarbonTexture,
   createContactShadowTexture,
-  createHeadlightConeTexture,
+  createPlateTexture,
   createUnderglowTexture,
 } from './textures.js';
 
 let sharedShadowTex = null;
 let sharedCarbonTex = null;
-let sharedHeadlightTex = null;
 let sharedUnderglowTex = null;
 
 export const CAR_SPECS = [
@@ -132,14 +133,54 @@ function buildGlassCanopyGeometry() {
 
 // Placeholder materials marking which merged part receives which per-car material
 const SLOTS = {};
-for (const name of ['paint', 'glass', 'tail', 'head', 'details']) {
+for (const name of ['paint', 'glass', 'cover', 'tail', 'photo', 'head', 'day', 'details']) {
   SLOTS[name] = new THREE.MeshStandardMaterial({ name });
 }
+SLOTS.photo.userData.textured = true;
 const prototypeCache = new Map();
 
+// Takes a mesh apart: `slotAt(x, y, z)` names the material slot of every triangle, by its place on the car.
+// null keeps the material of the mesh, 'none' drops the triangle.
+function takeApart(mesh, slotAt) {
+  const { index, attributes } = mesh.geometry;
+  const { position } = attributes;
+  const count = index ? index.count : position.count;
+  const at = (i) => (index ? index.getX(i) : i);
+  const middle = new THREE.Vector3();
+  const corner = new THREE.Vector3();
+  const pieces = new Map();
+  for (let i = 0; i < count; i += 3) {
+    middle.set(0, 0, 0);
+    for (let k = 0; k < 3; k++) middle.add(corner.fromBufferAttribute(position, at(i + k)));
+    middle.divideScalar(3).applyMatrix4(mesh.matrixWorld);
+    const slot = slotAt(middle.x, middle.y, middle.z);
+    if (!pieces.has(slot)) pieces.set(slot, { map: new Map(), index: [] });
+    const { map, index: list } = pieces.get(slot);
+    for (let k = 0; k < 3; k++) {
+      const v = at(i + k);
+      if (!map.has(v)) map.set(v, map.size);
+      list.push(map.get(v));
+    }
+  }
+  pieces.delete('none');
+  return [...pieces].map(([slot, { map, index: list }]) => {
+    const geometry = new THREE.BufferGeometry();
+    for (const [name, attribute] of Object.entries(attributes)) {
+      const { itemSize } = attribute;
+      const array = new Float32Array(map.size * itemSize);
+      for (const [from, to] of map) for (let c = 0; c < itemSize; c++) array[to * itemSize + c] = attribute.getComponent(from, c);
+      geometry.setAttribute(name, new THREE.BufferAttribute(array, itemSize));
+    }
+    geometry.setIndex(list);
+    const piece = new THREE.Mesh(geometry, slot ? SLOTS[slot] : mesh.material);
+    piece.matrixWorld.copy(mesh.matrixWorld);
+    return piece;
+  });
+}
+
 // Merge a GLB's dozens of meshes by material, once per model. Every car of that model then shares
-// the merged geometry. `slotFor(mesh)` names the per-car material slot (or null to keep its own),
-// `yaw` turns the front of the car to +z.
+// the merged geometry. `slotFor(mesh)` names the per-car material slot (null keeps its own), or gives a
+// function that does so for every part of the mesh. `yaw` turns the front of the car to +z.
 function getCarPrototype(carId, template, slotFor, yaw = 0) {
   if (prototypeCache.has(carId)) return prototypeCache.get(carId);
   const model = template.clone(true);
@@ -153,6 +194,11 @@ function getCarPrototype(carId, template, slotFor, yaw = 0) {
       if (skip.includes(obj)) return;
       if (obj.isMesh) {
         const slot = slotFor(obj);
+        obj.material.forceSinglePass = true; // otherwise see-through parts look up their shader anew every frame
+        if (typeof slot === 'function') {
+          meshes.push(...takeApart(obj, slot));
+          return;
+        }
         if (slot) {
           obj.material = SLOTS[slot];
         } else if (obj.material.transmission > 0) {
@@ -162,7 +208,6 @@ function getCarPrototype(carId, template, slotFor, yaw = 0) {
           obj.material.opacity = 0.3;
           obj.material.depthWrite = false;
         }
-        obj.material.forceSinglePass = true; // otherwise see-through parts look up their shader anew every frame
         meshes.push(obj);
       }
       obj.children.forEach(visit);
@@ -183,6 +228,7 @@ function getCarPrototype(carId, template, slotFor, yaw = 0) {
 // Adds a model to the leaning `body`, and its wheels to `root`, so that they stay on the road.
 // `materials` are the ones of this car for the slots. Returns the wheels.
 function addModel(root, body, carId, { parts, wheelParts }, materials, { scale, position }) {
+  for (const slot in materials) materials[slot].name = slot;
   const own = ({ material }) => (SLOTS[material.name] === material ? materials[material.name] : material);
   const wheels = createWheels(carId, wheelParts, own);
   for (const [parent, meshes] of [[body, parts.map((part) => new THREE.Mesh(part.geometry, own(part)))], [root, wheels.meshes]]) {
@@ -215,9 +261,30 @@ function addShadowCaster(body) {
 
 const VIPER_SCALE = 1.06;
 
+// Puts somebody at the wheel, once their model is loaded. Returns whether that happened just now.
+function withDriver(car, wheels, colorHex) {
+  let driver = null;
+  car.seatDriver = () => {
+    if (driver) return false;
+    driver = createDriver(car.modelId, colorHex);
+    if (driver) car.body.add(driver.mesh);
+    return !!driver;
+  };
+  car.turnWheels = (rolled, steer) => {
+    wheels.turn(rolled, steer);
+    driver?.look(steer);
+  };
+  return car;
+}
+
+// They stay level, however the body leans
+function addHeadlights(root, carId) {
+  const light = createHeadlights(carId);
+  root.add(light, light.target);
+}
+
 export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlightBeam = false, underglow = false, isPlayer = false, sunShadow = false } = {}) {
   if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
-  if (!sharedHeadlightTex) sharedHeadlightTex = createHeadlightConeTexture();
   if (!sharedUnderglowTex) sharedUnderglowTex = createUnderglowTexture();
 
   const root = new THREE.Group();
@@ -281,71 +348,65 @@ export function createFerrariCarMesh(template, colorHex, stripeHex, { addHeadlig
     opacity: 0.86,
     envMapIntensity: 1.75,
   });
-  const tailMat = new THREE.MeshBasicMaterial({ color: 0x991010 });
-  const headMat = new THREE.MeshBasicMaterial({ color: 0xf8fcff });
+  const lampState = createLampState();
 
   const prototype = getCarPrototype('viper', template, (mesh) => {
     const nm = (mesh.name || '').toLowerCase();
     if (nm === 'body') return 'paint';
-    if (nm === 'glass') return 'glass';
-    if (nm === 'lights_red') return 'tail';
+    // Clear covers over the headlights, and nothing over the tail lamps, which have glass of their own
+    if (nm === 'glass') return (x, y, z) => (z < -1.9 ? 'none' : z > 1.3 ? 'cover' : 'glass');
+    if (nm === 'lights_red') return (x, y, z) => (z < -1.7 && y > 0.75 ? 'tail' : null);
+    if (nm === 'brakes') return 'tail';
     if (nm === 'lights') return 'head';
+    if (nm === 'leds') return (x, y, z) => (z > 1.3 ? 'day' : null);
     if (nm.startsWith('rim_') || nm === 'trim') return 'details';
     // Grille, lip, sills and seats are black, not grey
     const black = { Interior_light: 0.02, Interior_dark: 0.02, plastic_gray: 0.03, Leather: 0.035 }[mesh.material.name];
     if (black) mesh.material.color.setScalar(black);
     return null;
   }, Math.PI); // the only model that faces -z
-  const materials = { paint: bodyMat, glass: glassMat, tail: tailMat, head: headMat, details: detailsMat };
+  const fit = { scale: VIPER_SCALE, position: new THREE.Vector3() };
+  const materials = {
+    paint: bodyMat,
+    glass: glassMat,
+    cover: createCover(),
+    tail: createTailLens('viper', lampState, fit),
+    head: createBulb(lampState, 0.55, 14),
+    day: createBulb(lampState, 3.2, 5),
+    details: detailsMat,
+  };
 
-  const wheels = addModel(root, body, 'viper', prototype, materials, { scale: VIPER_SCALE, position: root.position });
+  const wheels = addModel(root, body, 'viper', prototype, materials, fit);
 
-  // Soft feathered dual-projector LED headlight ground projection (zero hard box!)
-  if (addHeadlightBeam) {
-    const beamGeo = new THREE.PlaneGeometry(8.5, 22);
-    beamGeo.rotateX(-Math.PI / 2);
-    beamGeo.rotateY(Math.PI);
-    const beamMat = new THREE.MeshBasicMaterial({
-      map: sharedHeadlightTex,
-      transparent: true,
-      opacity: isPlayer ? 0.55 : 0.38,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.position.set(0, 0.35, 13.0);
-    beam.rotation.x = -0.016; // rises from 0.17 to 0.53, so the far end never dips into the road
-    beam.renderOrder = 3;
-    body.add(beam);
+  // Number plate in the recess above the exhausts
+  const plate = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.52, 0.112).rotateY(Math.PI).rotateX(0.345),
+    new THREE.MeshStandardMaterial({ name: 'license', map: createPlateTexture(isPlayer ? 'APEX GT' : `VPR ${1000 + (colorHex % 9000)}`), roughness: 0.42 })
+  );
+  plate.position.set(0, 0.685 - ROAD_HEIGHT, -2.358);
+  body.add(plate);
 
-    if (isPlayer) {
-      const spot = new THREE.SpotLight(0xf2f8ff, 65, 88, Math.PI / 4.6, 0.85, 1.25);
-      spot.position.set(0, 0.85, 2.25);
-      spot.target.position.set(0, 0.0, 30);
-      body.add(spot, spot.target);
-    }
-  }
+  if (addHeadlightBeam && isPlayer) addHeadlights(root, 'viper');
 
   // From the middle exhaust
   const burn = createNitro(body, root, { aside: 0.18, height: 0.34, back: 2.42 });
 
-  return {
+  return withDriver({
     root,
     body,
-    tailMat,
+    lamps: LAMPS.viper,
+    lampState,
     burn,
     underglow: glow?.material,
-    turnWheels: wheels.turn,
     wheelRadius: WHEELS.viper.front[2] * VIPER_SCALE,
     spokes: WHEELS.viper.spokes,
     isFerrari: true,
     modelId: 'viper',
-  };
+  }, wheels, colorHex);
 }
 
 export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId, { addHeadlightBeam = false, underglow = false, isPlayer = false, sunShadow = false } = {}) {
   if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
-  if (!sharedHeadlightTex) sharedHeadlightTex = createHeadlightConeTexture();
   if (!sharedUnderglowTex) sharedUnderglowTex = createUnderglowTexture();
 
   const root = new THREE.Group();
@@ -384,11 +445,16 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
     const matName = (mesh.material?.name || '').toLowerCase();
     if (carId === 'apex911') {
       if (matName === 'paint' || matName === 'coat') return 'paint';
-      if (matName === 'window' || matName === 'glass') return 'glass';
+      if (matName === 'window') return 'glass';
+      if (matName === 'glass') return 'cover'; // over the headlights
+      if (matName === 'tex_shiny') return 'photo';
+      if (matName === 'lights') return nm === 'bumper_front001_2' ? 'day' : 'head';
     } else if (carId === 'valkyrie') {
       if (matName.startsWith('paint 1')) return 'paint';
       if (nm.includes('windshield')) return 'glass';
-      if (nm.includes('taillight')) return 'tail';
+      if (nm === 'bodytaillights') return 'tail';
+      if (nm === 'bodyheadlights') return 'head';
+      if (matName === 'signallight') mesh.material.emissiveIntensity = 0.04; // they only blink before a turn
     }
     return null;
   });
@@ -426,59 +492,35 @@ export function createPorscheOrConceptMesh(template, colorHex, stripeHex, carId,
     opacity: 0.86,
     envMapIntensity: 1.75,
   });
-  const tailMat = new THREE.MeshBasicMaterial({ color: 0x991010 });
-
-  const materials = { paint: paintMat, glass: glassMat, tail: tailMat };
+  const lampState = createLampState();
+  let photo = null;
+  if (carId === 'apex911') template.traverse((o) => { if (o.material?.name === 'tex_shiny') photo = o.material; });
+  const materials = {
+    paint: paintMat,
+    glass: glassMat,
+    cover: createCover(),
+    ...(photo ? { photo: createPhotoLens(photo, lampState) } : { tail: createTailLens(carId, lampState, prototype.fit) }),
+    head: createBulb(lampState, carId === 'valkyrie' ? 3 : 0.7, carId === 'valkyrie' ? 9 : 14),
+    day: createBulb(lampState, 3, 4),
+  };
   const wheels = addModel(root, body, carId, prototype, materials, prototype.fit);
 
-  // Subtle rear brake bar overlay for Porsche so braking flares clearly!
-  if (carId === 'apex911') {
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.05, 0.06), tailMat);
-    bar.position.set(0, 0.82, -2.24);
-    body.add(bar);
-  }
-
-  if (addHeadlightBeam) {
-    const beamGeo = new THREE.PlaneGeometry(8.5, 22);
-    beamGeo.rotateX(-Math.PI / 2);
-    beamGeo.rotateY(Math.PI);
-    const beam = new THREE.Mesh(
-      beamGeo,
-      new THREE.MeshBasicMaterial({
-        map: sharedHeadlightTex,
-        transparent: true,
-        opacity: isPlayer ? 0.55 : 0.38,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      })
-    );
-    beam.position.set(0, 0.35, 13.0);
-    beam.rotation.x = -0.016; // rises from 0.17 to 0.53, so the far end never dips into the road
-    beam.renderOrder = 3;
-    body.add(beam);
-
-    if (isPlayer) {
-      const spot = new THREE.SpotLight(0xf2f8ff, 65, 88, Math.PI / 4.6, 0.85, 1.25);
-      spot.position.set(0, 0.85, 2.25);
-      spot.target.position.set(0, 0.0, 30);
-      body.add(spot, spot.target);
-    }
-  }
+  if (addHeadlightBeam && isPlayer) addHeadlights(root, carId);
 
   const burn = createNitro(body, root, { aside: 0.32, height: 0.34, back: 2.38 });
 
-  return {
+  return withDriver({
     root,
     body,
-    tailMat,
+    lamps: LAMPS[carId],
+    lampState,
     burn,
     underglow: glow?.material,
-    turnWheels: wheels.turn,
     wheelRadius: prototype.fit.wheelRadius,
     spokes: WHEELS[carId].spokes,
     isFerrari: true,
     modelId: carId,
-  };
+  }, wheels, colorHex);
 }
 
 export function createCarMesh(colorHex, stripeHex, opts = {}) {
@@ -492,7 +534,6 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
   }
   const { addHeadlightBeam = false, underglow = false, isPlayer = false } = opts;
   if (!sharedShadowTex) sharedShadowTex = createContactShadowTexture();
-  if (!sharedHeadlightTex) sharedHeadlightTex = createHeadlightConeTexture();
   if (!sharedUnderglowTex) sharedUnderglowTex = createUnderglowTexture();
   if (!sharedCarbonTex) sharedCarbonTex = createCarbonTexture();
   if (!cachedBodyGeo) cachedBodyGeo = buildSculptedBodyGeometry();
@@ -657,7 +698,8 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
   body.add(pL, pR, wing, wingEndL, wingEndR);
 
   // Projector LED headlights (+Z front)
-  const headMat = new THREE.MeshBasicMaterial({ color: 0xf7fbff });
+  const lampState = createLampState();
+  const headMat = createBulb(lampState, 2.5, 9);
   const hGeo = new THREE.BoxGeometry(0.46, 0.09, 0.08);
   const hL = new THREE.Mesh(hGeo, headMat);
   hL.position.set(-0.68, 0.62, 2.31);
@@ -665,35 +707,10 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
   hR.position.x = 0.68;
   body.add(hL, hR);
 
-  // Soft feathered dual-projector LED headlight ground projection (fallback GT car)
-  if (addHeadlightBeam) {
-    if (!sharedHeadlightTex) sharedHeadlightTex = createHeadlightConeTexture();
-    const beamGeo = new THREE.PlaneGeometry(8.5, 22);
-    beamGeo.rotateX(-Math.PI / 2);
-    beamGeo.rotateY(Math.PI);
-    const beamMat = new THREE.MeshBasicMaterial({
-      map: sharedHeadlightTex,
-      transparent: true,
-      opacity: isPlayer ? 0.55 : 0.38,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.position.set(0, 0.35, 13.0);
-    beam.rotation.x = -0.016; // rises from 0.17 to 0.53, so the far end never dips into the road
-    beam.renderOrder = 3;
-    body.add(beam);
-
-    if (isPlayer) {
-      const spot = new THREE.SpotLight(0xf2f8ff, 65, 88, Math.PI / 4.6, 0.85, 1.25);
-      spot.position.set(0, 0.9, 2.2);
-      spot.target.position.set(0, 0.0, 28);
-      body.add(spot, spot.target);
-    }
-  }
+  if (addHeadlightBeam && isPlayer) addHeadlights(root, 'simple');
 
   // Signature full-width sculpted LED rear taillight bar
-  const tailMat = new THREE.MeshBasicMaterial({ color: 0x8a0d0d });
+  const tailMat = createTailLens('simple', lampState, { scale: 1, position: new THREE.Vector3(0, 0.72, -2.31) });
   const lightbar = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.085, 0.09), tailMat);
   lightbar.position.set(0, 0.72, -2.31);
   body.add(lightbar);
@@ -784,7 +801,8 @@ export function createCarMesh(colorHex, stripeHex, opts = {}) {
   return {
     root,
     body,
-    tailMat,
+    lamps: LAMPS.simple,
+    lampState,
     burn,
     underglow: glow?.material,
     turnWheels(rolled, steer) {

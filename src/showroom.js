@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
-import { getPBRSet, loadCarModel } from './assets.js';
+import { addGrain } from './asphalt.js';
+import { loadCarModel } from './assets.js';
 import { CAR_SPECS, createCarMesh } from './cars.js';
+import { LampLight } from './lamps.js';
 import { spawnStarter } from './marshal.js';
 import { getGlowTexture, LITE } from './scenery.js';
 import { getNoiseTexture } from './sky.js';
@@ -51,13 +53,6 @@ const SHOTS = {
   },
 };
 
-// Lamps of each car, seen from its middle: x (to both sides), y, z
-const LAMPS = {
-  viper: [0.76, 0.68, 2.1],
-  apex911: [0.7, 0.68, 2.0],
-  valkyrie: [0.78, 0.62, 2.05],
-};
-
 // Parts that do not show in the wet road
 const HIDDEN_PARTS = /leather|interior|carpet|carbon|floormat|dashboard|panel|hardware|mechanical|brake|disc|logo|license|chrome/i;
 const DIRECT_ONLY = 1; // layer of objects without a mirror image
@@ -65,7 +60,7 @@ const DIRECT_ONLY = 1; // layer of objects without a mirror image
 const UP = new THREE.Vector3(0, 1, 0);
 const _v = new THREE.Vector3();
 const _look = new THREE.Vector3();
-const { damp, lerp, smoothstep } = THREE.MathUtils;
+const { damp, smoothstep } = THREE.MathUtils;
 
 const canvasTexture = (width, height, draw) => {
   const canvas = document.createElement('canvas');
@@ -155,8 +150,7 @@ function createFloor(camera) {
     mirror.userData.fresh = !mirror.userData.fresh;
   };
 
-  const { map, normalMap } = getPBRSet('asphalt', 5, 5);
-  const material = new THREE.MeshPhongMaterial({ map, normalMap, color: 0x5b6070, specular: 0x1c1f26, shininess: 18 });
+  const material = new THREE.MeshPhongMaterial({ color: 0x1d1f21, specular: 0x1c1f26, shininess: 18 });
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, {
       mirrorMap: { value: mirror.getRenderTarget().texture },
@@ -165,8 +159,7 @@ function createFloor(camera) {
     });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nuniform mat4 mirrorMatrix;\nvarying vec4 vMirror;\nvarying vec2 vGround;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMirror = mirrorMatrix * vec4(position, 1.0);\nvGround = position.xy;')
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvMapUv *= 5.0;\nvNormalMapUv *= 5.0;');
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMirror = mirrorMatrix * vec4(position, 1.0);\nvGround = position.xy;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform sampler2D mirrorMap;\nuniform sampler2D noiseMap;\nvarying vec4 vMirror;\nvarying vec2 vGround;')
       .replace('#include <opaque_fragment>', `
@@ -189,6 +182,7 @@ function createFloor(camera) {
         outgoingLight = mix(outgoingLight * mix(1.0, 0.45, puddle), image / total, clamp(shine, 0.0, 1.0));
         #include <opaque_fragment>`);
   };
+  addGrain(material, 90, 90);
   mirror.material = material;
   mirror.rotation.x = -Math.PI / 2;
   mirror.receiveShadow = true;
@@ -293,16 +287,15 @@ export class Showroom {
     this.ambient.userData.power = 0.55;
     scene.add(this.ambient);
 
-    // Lamps
-    const streak = createStreakTexture();
-    const sprite = (map, color) => new THREE.Sprite(new THREE.SpriteMaterial({ map, color, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, transparent: true }));
+    // Lamps, with a thin streak across each headlight
+    this.lampLight = new LampLight(scene, PLACES.length);
+    const map = createStreakTexture();
     this.flares = PLACES.flatMap((_, place) => [-1, 1].map((side) => {
-      const glow = sprite(getGlowTexture(), 0xdce8ff);
-      const line = sprite(streak, 0x9fc0ff);
-      glow.renderOrder = line.renderOrder = 6;
-      scene.add(glow, line);
+      const line = new THREE.Sprite(new THREE.SpriteMaterial({ map, color: 0x9fc0ff, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, transparent: true }));
+      line.renderOrder = 6;
+      scene.add(line);
       const power = place === 0 ? 0.8 : 1; // she sits between the first two
-      return { side, power, glow, line, at: new THREE.Vector3(), front: new THREE.Vector3() };
+      return { side, power, line, at: new THREE.Vector3(), front: new THREE.Vector3() };
     }));
 
     // Hardly any light gets under a car this low
@@ -363,9 +356,9 @@ export class Showroom {
       root.rotation.y = yaw;
       // Until its file is here a car is a simple model, which only shows if it is the selected one
       root.visible = !!isFerrari || place === 0;
-      const [side, height, front] = LAMPS[CAR_SPECS[car].id];
+      const [side, height, front] = this.cars[car].lamps.head.at;
       for (const flare of this.flares.slice(place * 2, place * 2 + 2)) {
-        flare.glow.visible = flare.line.visible = root.visible;
+        flare.line.visible = root.visible;
         flare.at.set(flare.side * side, height, front).applyAxisAngle(UP, yaw).add(root.position);
         flare.front.set(Math.sin(yaw), 0, Math.cos(yaw));
       }
@@ -492,16 +485,16 @@ export class Showroom {
     this.ambient.intensity = this.ambient.userData.power * (0.3 + 0.7 * power);
     this.scene.environmentIntensity = 0.12 + 0.88 * power;
 
+    const shine = smoothstep(power, 0.25, 1);
+    const cars = this.cars.map((mesh) => ({ mesh, pos: mesh.root.position, yaw: mesh.root.rotation.y }));
+    this.lampLight.update({ night: shine, racers: cars, traffic: [], camera: this.camera, dt });
     // Lamps are brightest when they point straight at the camera
     for (const flare of this.flares) {
       _v.copy(this.camera.position).sub(flare.at);
       const facing = Math.max(0, _v.normalize().dot(flare.front));
-      const strength = flare.power * facing ** 3 * smoothstep(power, 0.25, 1);
-      flare.glow.position.copy(flare.at).addScaledVector(_v, 0.12);
-      flare.line.position.copy(flare.glow.position);
-      flare.glow.scale.setScalar(lerp(0.5, 1.9, strength));
+      const strength = flare.power * facing ** 3 * shine;
+      flare.line.position.copy(flare.at).addScaledVector(_v, 0.12);
       flare.line.scale.set(5.5 * strength + 0.01, 0.34 * strength + 0.01, 1);
-      flare.glow.material.opacity = 0.25 + 0.75 * strength;
       flare.line.material.opacity = 0.55 * strength;
     }
   }

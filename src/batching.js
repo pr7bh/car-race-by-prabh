@@ -20,7 +20,7 @@ function neededAttributes(geometry, material) {
   const attrs = geometry.attributes;
   const names = ['position'];
   if (attrs.normal) names.push('normal');
-  if (hasTexture(material)) {
+  if (hasTexture(material) || material.userData.textured) {
     if (attrs.uv) names.push('uv');
     if (attrs.uv1) names.push('uv1');
     if (attrs.tangent && material.normalMap) names.push('tangent');
@@ -121,7 +121,7 @@ export function batchStaticGroup(group, { dynamic = [], cellSize = 170 } = {}) {
   const buckets = new Map();
   const visit = (obj) => {
     if (keep.has(obj)) return;
-    if (obj.isMesh && !obj.isInstancedMesh && !Array.isArray(obj.material) && obj.children.length === 0) {
+    if (obj.isMesh && !obj.isInstancedMesh && !obj.geometry.isInstancedBufferGeometry && !Array.isArray(obj.material) && obj.children.length === 0) {
       const g = obj.geometry;
       if (!g.boundingSphere) g.computeBoundingSphere();
       const isLarge = g.boundingSphere.radius > cellSize;

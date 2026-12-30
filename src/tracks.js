@@ -1,12 +1,14 @@
 import * as THREE from 'three';
+import { addGrain } from './asphalt.js';
 import { getPBRSet } from './assets.js';
 import { batchStaticGroup } from './batching.js';
 import { BANDS } from './beat.js';
 import { CityLights } from './citylights.js';
 import { createTreeFactory } from './foliage.js';
+import { createCrowd, createGrandstands } from './grandstand.js';
+import { takesHeadlights } from './lamps.js';
 import { createRaceMarshal } from './marshal.js';
 import {
-  createAsphaltPBR,
   createBarrierPBR,
   createBillboardTexture,
   createBuildingWindowTexture,
@@ -14,17 +16,19 @@ import {
   createChevronTexture,
   createCurbTexture,
   createDistanceBoardTexture,
+  createLedTexture,
+  createRoadTexture,
   createGroundTexture,
 } from './textures.js';
 import {
   LITE,
-  buildGrandstand,
   createBalloonsAndBoats,
   createBoulderGeometry,
   createContainerTexture,
-  createCrowd,
+  createFlags,
   createGrass,
   createHalos,
+  createHillMaterial,
   createHouseKit,
   createMountainRing,
   createNeonSigns,
@@ -45,6 +49,8 @@ export const TRACK_DEFS = [
     tag: 'FAST COASTAL',
     lengthLabel: '1.8 KM',
     accent: '#ff8a00',
+    seed: 2727089118, // of everything that is placed at random
+    seats: [0x1d57ab, 0x1d57ab, 0x2f73cf, 0xe8edf2], // colors in the stands, the most common first
     theme: 'day',
     roadWidth: 18,
     shoulderWidth: 5.5,
@@ -93,6 +99,8 @@ export const TRACK_DEFS = [
     tag: 'TECHNICAL',
     lengthLabel: '2.0 KM',
     accent: '#5ad1ff',
+    seed: 3760390010, // of everything that is placed at random
+    seats: [0xb5222b, 0xb5222b, 0xd6483f, 0xeef0f2], // colors in the stands, the most common first
     theme: 'alpine',
     roadWidth: 16.5,
     shoulderWidth: 5.0,
@@ -139,6 +147,8 @@ export const TRACK_DEFS = [
     tag: 'NIGHT SPEED',
     lengthLabel: '1.9 KM',
     accent: '#00f0ff',
+    seed: 2732066075, // of everything that is placed at random
+    seats: [0x17508a, 0x17508a, 0x2b8fb5, 0xb9d6e4], // colors in the stands, the most common first
     theme: 'night',
     roadWidth: 17.5,
     shoulderWidth: 4.5,
@@ -186,6 +196,8 @@ export const TRACK_DEFS = [
     tag: 'WET EXPRESSWAY',
     lengthLabel: '2.2 KM',
     accent: '#ff2f8f',
+    seed: 474761552, // of everything that is placed at random
+    seats: [0x6b2160, 0x6b2160, 0xb0357f, 0xd9c8dc], // colors in the stands, the most common first
     theme: 'night',
     rainy: true,
     roadWidth: 18.5,
@@ -354,59 +366,45 @@ function makeLightPoolGeometry(samples, i, center, halfWidth) {
   return geo;
 }
 
-function makeWallGeometry(samples, offset, height, thickness) {
+// Guardrail along one side of the road: its front, its top and its back. The picture on it (see
+// createBarrierPBR) goes on along the road.
+function makeWallGeometry(samples, offset, height, thickness, pictureLength) {
   const n = samples.length;
-  const sideSign = offset >= 0 ? 1 : -1;
+  const side = Math.sign(offset);
+  const back = offset + side * thickness;
+  const faces = [ // lower and upper edge as [offset, height, place in the picture], direction it faces
+    { low: [offset, 0, 0], high: [offset, height, 1], facing: -side, flip: side > 0 },
+    { low: [offset, height, 0.99], high: [back, height, 0.99], facing: 0, flip: side > 0 },
+    { low: [back, 0, 0], high: [back, height, 1], facing: side, flip: side < 0 },
+  ];
+  const total = samples.reduce((sum, { point }, i) => sum + point.distanceTo(samples[(i + 1) % n].point), 0);
+  const pictures = Math.round(total / pictureLength) / total; // the ends have to meet
+
   const positions = [];
+  const normals = [];
   const uvs = [];
   const indices = [];
-
-  const innerOff = offset;
-  const outerOff = offset + sideSign * thickness;
-
-  const pushQuad = (a, b, c, d, u0, u1, v0, v1) => {
-    const base = positions.length / 3;
-    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z);
-    uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
-    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
-  };
-
-  let dist = 0;
-  for (let i = 0; i < n; i++) {
-    const s0 = samples[i];
-    const s1 = samples[(i + 1) % n];
-    const segLen = s0.point.distanceTo(s1.point);
-    const v0 = dist * 0.1;
-    const v1 = (dist + segLen) * 0.1;
-    dist += segLen;
-
-    const iB0 = s0.point.clone().addScaledVector(s0.right, innerOff);
-    const iT0 = iB0.clone(); iT0.y += height;
-    const oB0 = s0.point.clone().addScaledVector(s0.right, outerOff);
-    const oT0 = oB0.clone(); oT0.y += height;
-
-    const iB1 = s1.point.clone().addScaledVector(s1.right, innerOff);
-    const iT1 = iB1.clone(); iT1.y += height;
-    const oB1 = s1.point.clone().addScaledVector(s1.right, outerOff);
-    const oT1 = oB1.clone(); oT1.y += height;
-
-    // Inner facing side
-    if (sideSign > 0) {
-      pushQuad(iB0, iT0, iT1, iB1, 0, 1, v0, v1);
-      pushQuad(iT0, oT0, oT1, iT1, 0, 1, v0, v1);
-      pushQuad(oB0, oB1, oT1, oT0, 0, 1, v0, v1);
-    } else {
-      pushQuad(iB0, iB1, iT1, iT0, 0, 1, v0, v1);
-      pushQuad(oT0, iT0, iT1, oT1, 0, 1, v0, v1);
-      pushQuad(oB0, oT0, oT1, oB1, 0, 1, v0, v1);
+  for (const { low, high, facing, flip } of faces) {
+    const first = positions.length / 3;
+    let along = 0;
+    for (let i = 0; i <= n; i++) {
+      const { point, right } = samples[i % n];
+      for (const [aside, up, v] of [low, high]) {
+        positions.push(point.x + right.x * aside, point.y + up, point.z + right.z * aside);
+        normals.push(right.x * facing, facing ? 0 : 1, right.z * facing);
+        uvs.push(along * pictures, v);
+      }
+      along += point.distanceTo(samples[(i + 1) % n].point);
+      if (i === n) break;
+      const a = first + i * 2;
+      indices.push(...(flip ? [a, a + 3, a + 2, a, a + 1, a + 3] : [a, a + 2, a + 3, a, a + 3, a + 1]));
     }
   }
-
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
-  geo.computeVertexNormals();
   return geo;
 }
 
@@ -620,22 +618,20 @@ export function buildTrack(def) {
     }));
   }
 
-  // Ultra-HD Asphalt Road Ribbon (crisp lane markings + REAL Poly Haven photographic normal & roughness maps!)
-  const asphaltPBR = createAsphaltPBR(def.theme);
-  const realAsphalt = getPBRSet('asphalt', 1, 1);
+  // Road: a painted picture of its whole width, with the grain of real asphalt
   const roadGeo = makeRibbonGeometry(samples, -roadHalf, roadHalf, 0.04, 1, 0.048);
   const roadMat = new THREE.MeshStandardMaterial({
     // Sunlit tarmac is lighter and warmer than its night version
     color: isDay ? new THREE.Color(2.1, 1.85, 1.55) : isAlpine ? new THREE.Color(1.5, 1.42, 1.32) : 0xffffff,
-    map: asphaltPBR.map,
-    normalMap: realAsphalt.normalMap,
-    normalScale: new THREE.Vector2(def.rainy ? 0.65 : 1.15, def.rainy ? 0.65 : 1.15),
-    roughnessMap: realAsphalt.roughnessMap,
-    roughness: def.rainy ? 0.24 : def.theme === 'night' ? 0.56 : 0.88,
-    metalness: def.rainy ? 0.42 : def.theme === 'night' ? 0.24 : 0.06,
-    envMapIntensity: def.rainy ? 0.7 : def.theme === 'night' ? 1.45 : 0.85,
+    map: createRoadTexture(def.theme),
+    normalScale: new THREE.Vector2(def.rainy ? 0.5 : 0.9, def.rainy ? 0.5 : 0.9),
+    roughness: def.rainy ? 0.2 : def.theme === 'night' ? 0.6 : 0.8,
+    metalness: def.rainy ? 0.42 : def.theme === 'night' ? 0.1 : 0.06,
+    envMapIntensity: def.rainy ? 0.7 : def.theme === 'night' ? 0.62 : 0.85,
   });
   if (wet) wet.soak(roadMat, 1);
+  addGrain(roadMat, def.roadWidth, 1 / 0.048);
+  if (isNight) takesHeadlights(roadMat, def.rainy ? 4 : 3);
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
   group.add(roadMesh);
@@ -644,6 +640,7 @@ export function buildTrack(def) {
   const shoulderGeo = makeRibbonGeometry(samples, -barrierOffset, barrierOffset, -0.05, 1, 0.08);
   const shoulderMat = new THREE.MeshLambertMaterial({ map: createShoulderTexture(def) });
   if (wet) wet.soak(shoulderMat, 0.8);
+  if (isNight) takesHeadlights(shoulderMat, 2.4);
   const shoulderMesh = new THREE.Mesh(shoulderGeo, shoulderMat);
   shoulderMesh.receiveShadow = true;
   group.add(shoulderMesh);
@@ -663,35 +660,28 @@ export function buildTrack(def) {
   curbR.receiveShadow = true;
   group.add(curbL, curbR);
 
-  // Corrugated galvanized Armco Guardrail Barriers (diffuse + bump!)
+  // Guardrails
   const barrierPBR = createBarrierPBR(def.theme);
   const barrierMat = new THREE.MeshStandardMaterial({
-    map: barrierPBR.map,
-    bumpMap: barrierPBR.bumpMap,
-    bumpScale: 0.22,
-    roughness: 0.36,
-    metalness: 0.55,
+    ...barrierPBR,
+    roughness: 0.46,
+    metalness: isNight ? 0.35 : 0.3,
+    envMapIntensity: isNight ? 0.55 : 0.9,
   });
-  const wallL = new THREE.Mesh(makeWallGeometry(samples, -barrierOffset, 1.4, 0.58), barrierMat);
-  const wallR = new THREE.Mesh(makeWallGeometry(samples, barrierOffset, 1.4, 0.58), barrierMat);
+  const wallL = new THREE.Mesh(makeWallGeometry(samples, -barrierOffset, 1.4, 0.32, 8), barrierMat);
+  const wallR = new THREE.Mesh(makeWallGeometry(samples, barrierOffset, 1.4, 0.32, 8), barrierMat);
   wallL.castShadow = true;
   wallR.castShadow = true;
   wallL.receiveShadow = true;
   wallR.receiveShadow = true;
   group.add(wallL, wallR);
 
-  // Glowing top trim rail on barriers
-  const railMat = new THREE.MeshBasicMaterial({
-    color: def.theme === 'night' ? 0x00f0ff : 0xff3b30,
-  });
-  if (lights) lights.wave(railMat, 0.05);
-  // At night it is a light strip along the inside, right below the top edge
-  const rail = (side) => (isNight
-    ? makeStripGeometry(samples, side * (barrierOffset - 0.03), 1.2, 1.37, 0.05)
-    : makeRibbonGeometry(samples, Math.min(side * barrierOffset, side * (barrierOffset + 0.55)), Math.max(side * barrierOffset, side * (barrierOffset + 0.55)), 1.38, 1, 0.05));
-  const railL = new THREE.Mesh(rail(-1), railMat);
-  const railR = new THREE.Mesh(rail(1), railMat);
-  group.add(railL, railR);
+  // At night a strip of light runs along them, right below the top edge
+  if (isNight) {
+    const railMat = new THREE.MeshBasicMaterial({ color: 0x00f0ff });
+    if (lights) lights.wave(railMat, 0.05);
+    for (const side of [-1, 1]) group.add(new THREE.Mesh(makeStripGeometry(samples, side * (barrierOffset - 0.03), 1.26, 1.37, 0.05), railMat));
+  }
 
   // Start / Finish checkered strip, painted on the road. The race starter stands on it, so it has to lie
   // flat, without a polygon offset, which would cover the soles of her shoes.
@@ -736,7 +726,7 @@ export function buildTrack(def) {
 
   const bannerTex = createBillboardTexture('APEX GT', def.name.toUpperCase(), '#101622', def.accent);
   const cross = new THREE.Mesh(
-    new THREE.BoxGeometry(barrierOffset * 2 + 1.2, 2.8, 1.6),
+    new THREE.BoxGeometry(barrierOffset * 2 + 1.2, 2.8, 1.7),
     [
       pillarMat, pillarMat, pillarMat, pillarMat,
       new THREE.MeshStandardMaterial({ map: bannerTex, emissive: new THREE.Color(0x222222) }),
@@ -748,15 +738,34 @@ export function buildTrack(def) {
   gantry.add(cross);
 
   const gantryLights = [];
+  const ledMap = createLedTexture();
+  const housing = new THREE.MeshStandardMaterial({ name: 'housing', color: 0x14171d, roughness: 0.6, metalness: 0.3 });
+  const hood = new THREE.MeshStandardMaterial({ name: 'hood', color: 0x14171d, roughness: 0.6, side: THREE.DoubleSide });
+  const visor = new THREE.CylinderGeometry(0.6, 0.6, 0.34, 28, 1, true, Math.PI / 2, Math.PI).rotateX(Math.PI / 2); // upper half
   for (let i = 0; i < 3; i++) {
-    const bulbMat = new THREE.MeshBasicMaterial({ color: 0x262933 });
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.55, 12, 12), bulbMat);
-    bulb.position.set((i - 1) * 2.2, 7.0, 0.95);
-    gantry.add(bulb);
-    const bulbBack = bulb.clone();
-    bulbBack.position.z = -0.95;
-    gantry.add(bulbBack);
-    gantryLights.push(bulbMat);
+    const x = (i - 1) * 2;
+    const hanger = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.5, 0.12), housing);
+    hanger.position.set(x, 7.25, 0);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1.42, 1.42, 0.5), housing);
+    box.position.set(x, 6.4, 0);
+    gantry.add(hanger, box);
+
+    const lens = new THREE.MeshBasicMaterial({ color: 0x262933, map: ledMap });
+    const glow = new THREE.MeshBasicMaterial({ map: getGlowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: isNight ? 0.55 : 0.3 });
+    glow.color = lens.color; // always shines in the color of the lamp
+    for (const front of [-1, 1]) {
+      const turn = front > 0 ? 0 : Math.PI;
+      const rim = new THREE.Mesh(visor, hood);
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.54, 28), lens);
+      const shine = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.4), glow);
+      disc.position.set(x, 6.4, front * 0.256);
+      rim.position.set(x, 6.4, front * 0.41);
+      shine.position.set(x, 6.4, front * 0.46);
+      disc.rotation.y = turn;
+      shine.rotation.y = turn;
+      gantry.add(rim, disc, shine);
+    }
+    gantryLights.push(lens);
   }
   group.add(gantry);
 
@@ -789,9 +798,10 @@ export function buildTrack(def) {
     return true;
   };
 
-  const rand = seededRandom(def.id === 'suncoast' ? 101 : def.id === 'alpine' ? 202 : 303);
+  const rand = seededRandom(def.seed);
 
   // Grandstands along the start straight and outside the fast corners, filled with spectators
+  const buildGrandstand = createGrandstands({ night: isNight });
   const seatMatrices = [];
   const occupied = []; // spots that trees and buildings must stay away from
   const stand = (idx, side) => {
@@ -801,7 +811,7 @@ export function buildTrack(def) {
     for (const along of [-15, 0, 15]) {
       if (!isClearOfTrack(pos.x + st.tangent.x * along, pos.z + st.tangent.z * along, 5)) return;
     }
-    const { group: gs, seats } = buildGrandstand(30);
+    const { group: gs, seats } = buildGrandstand();
     gs.position.copy(pos);
     gs.position.y = groundHeight(pos.x, pos.z) + 0.1;
     gs.rotation.y = Math.atan2(st.tangent.x, st.tangent.z) + (side === 1 ? -Math.PI / 2 : Math.PI / 2);
@@ -817,13 +827,13 @@ export function buildTrack(def) {
   stand(-18, 1);
   stand(24, -1);
   for (let i = 60; i < SAMPLE_COUNT - 60; i += 90) stand(i, outerSign);
-  const crowd = createCrowd(seatMatrices, rand);
+  const crowd = createCrowd(seatMatrices, { night: isNight, colors: def.seats, rand: seededRandom(7) });
   group.add(crowd.group);
 
   // Overhead trackside light poles (glowing especially on Neon Harbor)
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x3b4252, metalness: 0.6, roughness: 0.4 });
   const lampColor = def.theme === 'night' ? 0x8ef7ff : 0xfff5da;
-  const lampMat = new THREE.MeshBasicMaterial({ color: lampColor });
+  const lampMat = isNight ? new THREE.MeshBasicMaterial({ color: lampColor }) : new THREE.MeshLambertMaterial({ color: 0xc4ccd4 });
   const lamps = []; // positions of the glowing night lamps, lit by a small pool of real lights
   const halos = [];
   const poolMats = new Map();
@@ -963,29 +973,12 @@ export function buildTrack(def) {
     }
   }
 
-  // Fluttering race flags along Start/Finish straight
-  const flagColors = [0xff3b30, 0x00d4ff, 0xffc400, 0xffffff];
-  const flags = [];
-  for (let i = 0; i < 8; i++) {
+  // Race flags along the start straight
+  group.add(createFlags(Array.from({ length: 8 }, (_, i) => {
+    const s = samples[((Math.floor(i / 2) - 1) * 10 + SAMPLE_COUNT) % SAMPLE_COUNT];
     const side = i % 2 === 0 ? -1 : 1;
-    const sIdx = ((Math.floor(i / 2) - 1) * 10 + SAMPLE_COUNT) % SAMPLE_COUNT;
-    const fs = samples[sIdx];
-    const base = fs.point.clone().addScaledVector(fs.right, side * (barrierOffset + 3.2));
-    const fg = new THREE.Group();
-    fg.position.copy(base);
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 8.2, 6), poleMat);
-    pole.position.y = 4.1;
-    fg.add(pole);
-    const flagMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.6, 1.15, 4, 1),
-      new THREE.MeshBasicMaterial({ color: flagColors[i % flagColors.length], side: THREE.DoubleSide })
-    );
-    flagMesh.position.set(1.3, 7.5, 0);
-    fg.add(flagMesh);
-    fg.rotation.y = Math.atan2(fs.tangent.x, fs.tangent.z);
-    flags.push(flagMesh);
-    group.add(fg);
-  }
+    return { position: s.point.clone().addScaledVector(s.right, side * (barrierOffset + 3.2)), yaw: Math.atan2(s.tangent.x, s.tangent.z) + Math.PI };
+  }), poleMat));
 
   // Trackside Race Control Tower near Start/Finish straight
   {
@@ -1132,7 +1125,7 @@ export function buildTrack(def) {
     group.add(createMountainRing({
       center, inner: 290, outer: 620, base: def.waterY - 3, height: 96, scale: 0.0062, seed: 8, sharpness: 1.5,
       mask: (a) => 1 - THREE.MathUtils.smoothstep(Math.cos(a - seaAngle), -0.2, 0.3),
-      material: new THREE.MeshLambertMaterial({ vertexColors: true }),
+      material: createHillMaterial(),
       colorAt: (color, y, slopeY, n) => {
         color.lerpColors(forest, meadow, THREE.MathUtils.smoothstep(n, 0.35, 0.75));
         color.lerp(cliff, THREE.MathUtils.smoothstep(0.68 - slopeY, 0, 0.2));
@@ -1294,7 +1287,7 @@ export function buildTrack(def) {
   }
 
   // Thousands of small static props -> a few dozen merged meshes
-  batchStaticGroup(group, { dynamic: [sky, marshal.root, ...flags] });
+  batchStaticGroup(group, { dynamic: [sky, marshal.root] });
 
   if (!isNight) {
     group.add(createGrass({
@@ -1319,10 +1312,10 @@ export function buildTrack(def) {
 
   if (wet) {
     showInRoad(group);
-    // The ground itself is not in the picture, and nobody would recognize the spectators
+    // The ground itself is not in the picture
     const ground = new Set([roadMat, shoulderMat, curbMat, terrainMat, gridMat, checker.material, rain.material, ...poolMats.values()]);
     group.traverse((obj) => { if (ground.has(obj.material) || obj.name === 'water') obj.layers.disable(MIRRORED); });
-    crowd.group.traverse((obj) => obj.layers.disable(MIRRORED));
+    if (LITE) crowd.group.traverse((obj) => obj.layers.disable(MIRRORED));
   }
 
   // Fast spatial query helper
@@ -1442,7 +1435,6 @@ export function buildTrack(def) {
     barrierOffset,
     gantryLights,
     sun,
-    flags,
     marshal,
     rain,
     setCheer: crowd.setCheer,

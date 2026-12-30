@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { getCarTemplate, getHDRIUrl, getLoadedHDRI, loadCarModel, loadHDRI, preloadAllGameAssets, releaseHDRI } from './assets.js';
+import { getCarTemplate, getHDRIUrl, getLoadedHDRI, loadCarModel, loadDriver, loadHDRI, loadTraffic, preloadAllGameAssets, releaseHDRI } from './assets.js';
 import { SoundEngine } from './audio.js';
 import { Beat } from './beat.js';
 import { AI_COLORS, CAR_SPECS, createCarMesh } from './cars.js';
 import { setupFullscreen } from './fullscreen.js';
 import { formatTime, HudController, ordinal } from './hud.js';
+import { LampLight, tailPlaces } from './lamps.js';
 import { Lens } from './lens.js';
 import { EffectsManager } from './particles.js';
 import { AdaptiveResolution } from './perf.js';
@@ -17,13 +18,14 @@ import {
 import { INTRO_TIME } from './marshal.js';
 import { leaderboardRows, Menu, moveFocus } from './menu.js';
 import { buildTrack, TRACK_DEFS } from './tracks.js';
-import { LITE, VehicleGlow } from './scenery.js';
+import { LITE } from './scenery.js';
 import { loadCity, Showroom } from './showroom.js';
 import { createSkyEnvironment, sceneTime } from './sky.js';
 import { SlowMotion } from './slowmo.js';
 import { createEnvTexture } from './textures.js';
 import { LightTrails } from './trails.js';
 import { resolveTrafficInteractions, spawnTraffic, stepTraffic } from './traffic.js';
+import { oneOfEach } from './traffic-cars.js';
 import { MIRRORED, showInRoad } from './wetroad.js';
 import { ROAD_HEIGHT, roll } from './wheels.js';
 
@@ -88,10 +90,10 @@ class RacingGame {
 
     this.audio = new SoundEngine();
     this.effects = new EffectsManager(this.scene);
-    this.vehicleGlow = new VehicleGlow(this.scene);
+    this.lampLight = new LampLight(this.scene);
     this.trails = new LightTrails(this.scene, 4);
     this.beat = new Beat();
-    for (const shining of [this.vehicleGlow.points, this.trails.mesh, this.effects.pMesh]) shining.layers.enable(MIRRORED);
+    for (const shining of [this.trails.mesh, this.effects.pMesh]) shining.layers.enable(MIRRORED);
     this.hud = new HudController();
     this.hud.boostLines = this.reducedMotion;
     this.records = loadRecords();
@@ -213,6 +215,8 @@ class RacingGame {
         this.booted = true;
         this.menu.focus();
         this.audio.preload();
+        loadTraffic();
+        loadDriver();
       }, 260);
     }
   }
@@ -306,9 +310,10 @@ class RacingGame {
       if (late) this.needsWarmUp = true;
       mesh = createCarMesh(color, stripe, { carId: spec.id, addHeadlightBeam, underglow, isPlayer, sunShadow: !underglow && !LITE });
       for (const part of mesh.root.children) part.position.y += ROAD_HEIGHT;
-      showInRoad(mesh.root);
       this.carPool.set(key, mesh);
     }
+    if (mesh.seatDriver?.()) this.needsWarmUp = true;
+    showInRoad(mesh.root);
     mesh.root.visible = true;
     mesh.root.rotation.set(0, 0, 0);
     mesh.body.rotation.set(0, 0, 0);
@@ -324,6 +329,8 @@ class RacingGame {
     this.needsWarmUp = false;
     this.warmingUp = true; // the loop pauses, so nothing forces the shaders to compile synchronously
     this.showLoadingChip();
+    const samples = oneOfEach();
+    if (samples) this.scene.add(samples);
     try {
       const { lens, renderer } = this;
       await Promise.all([renderer.compileAsync(this.scene, this.camera), renderer.compileAsync(lens.scene, lens.camera)]);
@@ -335,6 +342,7 @@ class RacingGame {
     } catch (err) {
       console.warn('Shader warm-up skipped:', err);
     }
+    samples?.removeFromParent();
     this.warmingUp = false;
     this.lastFrame = performance.now();
     this.hideLoadingChip();
@@ -655,10 +663,11 @@ class RacingGame {
     this.clearTraffic();
     if (!this.track || this.trafficMode === 'off') return;
     this.traffic = spawnTraffic(this.track, this.trafficMode);
-    this.traffic.forEach((v) => {
-      this.scene.add(v.mesh.root);
-      showInRoad(v.mesh.root);
-    });
+    for (const v of this.traffic) this.scene.add(v.mesh.root);
+    if (this.traffic.length && this.trafficTrack !== this.track) {
+      this.trafficTrack = this.track;
+      this.needsWarmUp = true; // the first ones on this circuit
+    }
   }
 
   clearTrack() {
@@ -782,9 +791,18 @@ class RacingGame {
     this.switching = false;
   }
 
+  // The everyday cars and the drivers are loaded while the menu is open. The first race waits for them,
+  // but not for long.
+  async waitForPeople() {
+    const chip = setTimeout(() => this.showLoadingChip(), 250);
+    await Promise.race([Promise.all([loadTraffic(), loadDriver()]), new Promise((r) => setTimeout(r, 4000))]);
+    clearTimeout(chip);
+  }
+
   async enterGrid(intro) {
     while (this.warmingUp) await new Promise((r) => setTimeout(r, 30)); // track still being prepared
     this.resolution.limit(Infinity);
+    await this.waitForPeople();
     await this.prepareScene(false);
     this.hideLoadingChip();
     this.stopSlowmo();
@@ -1243,12 +1261,10 @@ class RacingGame {
     }
   }
 
-  // Wheel spokes are too small to see on distant traffic
+  // Distant traffic gets by with simpler models. A long lens brings it closer.
   updateTrafficDetail() {
-    for (const v of this.traffic) {
-      const near = v.pos.distanceToSquared(this.camera.position) < 75 * 75;
-      for (const w of v.mesh.wheels) w.visible = near;
-    }
+    const zoom = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / 0.6;
+    for (const v of this.traffic) v.mesh.setDetail(v.pos.distanceTo(this.camera.position) * zoom);
   }
 
   // `realDt`: without slow motion, for the lights that move with the music
@@ -1275,13 +1291,6 @@ class RacingGame {
     if (this.track && this.player) {
       this.updateShadows();
       this.track.updateLamps(this.player.pos);
-    }
-    // Gentle fluttering animation on trackside race flags
-    if (this.track && this.track.flags) {
-      const t = this.clock * 6;
-      this.track.flags.forEach((f, idx) => {
-        f.rotation.y = Math.sin(t + idx * 1.1) * 0.16;
-      });
     }
     // Blinking aviation beacons on tall Neon Harbor skyscrapers
     if (this.track && this.track.beacons && this.track.beacons.length) {
@@ -1319,7 +1328,8 @@ class RacingGame {
   // The lamps shine and leave their streaks where the cars are now, so this has to come after they have moved
   present() {
     const night = this.track.def.theme === 'night';
-    this.vehicleGlow.update(night, this.racers, this.traffic, this.camera);
+    this.lampLight.weather = this.track.def.rainy ? 1.25 : 1;
+    this.lampLight.update({ night: night ? 1 : 0, racers: this.racers, traffic: this.traffic, camera: this.camera, dt: this.smoothDt });
     this.trails.update(night && this.state !== 'countdown' ? this.racers.map((r) => this.trailOf(r)) : []);
     this.updateMirror();
     this.updateLens();
@@ -1343,13 +1353,16 @@ class RacingGame {
   }
 
   trailOf(racer) {
-    const trail = (racer.trail ??= { pos: racer.pos, back: 2.3, side: 0.72, height: 0.74, color: [0, 0, 0] });
-    const power = racer.braking ? 1.5 : 0.85;
+    const trail = (racer.trail ??= { places: [new THREE.Vector3(), new THREE.Vector3()], color: [0, 0, 0], strength: 0 });
+    const goal = racer.boosting || this.state === 'menu' ? 1 : racer.drifting ? 0.7 : 0; // behind the menu it is a long exposure
+    trail.strength = THREE.MathUtils.damp(trail.strength, goal, goal > trail.strength ? 7 : 2.4, this.smoothDt);
+    tailPlaces(racer.mesh, trail.places);
     trail.yaw = racer.yaw;
     trail.speed = racer.speed;
+    trail.exposure = 0.1 + 0.3 * trail.strength;
+    const power = trail.strength * (racer.braking ? 1.4 : 1);
     trail.color[0] = power;
-    trail.color[1] = trail.color[2] = power * 0.05;
-    trail.heat = racer.braking ? 0.5 : 0.22;
+    trail.color[1] = trail.color[2] = power * 0.03;
     return trail;
   }
 
@@ -1591,7 +1604,6 @@ class RacingGame {
         r.mesh.body.rotation.z = THREE.MathUtils.lerp(s0.roll, s1.roll, a);
         r.mesh.body.rotation.x = THREE.MathUtils.lerp(s0.pitch, s1.pitch, a);
         r.mesh.burn(s0.boost, dt);
-        r.mesh.tailMat.color.setHex(s0.brake ? 0xff2222 : 0x700c0c);
         r.braking = s0.brake;
       });
 

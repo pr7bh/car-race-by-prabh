@@ -6,8 +6,13 @@ import { getNoiseTexture, sceneTime } from './sky.js';
 
 export const MIRRORED = 2; // layer of everything that shows in the road, and of all lights
 
-// The insides of the cars stay out of it
-const UNSEEN = /leather|interior|carpet|carbon|floormat|dashboard|panel|hardware|mechanical|brake|disc|logo|license|chrome/i;
+// Not in it: the insides of the cars, and what nobody could make out in a puddle. Every material costs time,
+// and the glow of the lamps is a thing of its own (see lamps.js).
+const UNSEEN = new RegExp([
+  'leather|interior|carpet|carbon|floormat|dashboard|panel|hardware|mechanical|brake|disc|logo|license|chrome|driver',
+  '^cover|^tail|^head|^day|^photo|signal|dodger|yellow|^mirror',
+  '^steps|^seats|^steel|^roof|^housing|^hood',
+].join('|'), 'i');
 
 // Makes an object show in the road, but not the shadows and light cones that lie on it
 export function showInRoad(root) {

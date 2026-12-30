@@ -91,7 +91,7 @@ export class EffectsManager {
     this.pMesh = makePool(scene, pGeo, pMat, MAX_P, { colored: true, renderOrder: 4 });
 
     // 3D tumbling crash debris pool (metallic/painted shards with gravity & bounce!)
-    const MAX_D = 110;
+    const MAX_D = 200;
     this.debris = [];
     for (let i = 0; i < MAX_D; i++) {
       this.debris.push({
@@ -106,7 +106,7 @@ export class EffectsManager {
         long: 1,
         thick: 1,
         color: 0xd93025,
-        groundY: 0,
+        ground: null,
       });
     }
     this.dCursor = 0;
@@ -208,29 +208,32 @@ export class EffectsManager {
     }
   }
 
-  emitDebrisBurst(x, y, z, colorA = 0xe62b2b, colorB = 0x22262f, count = 14) {
+  // `car`: the pieces fly on in the direction it had, over a road as steep as it is there
+  emitDebrisBurst(x, y, z, colorA, colorB, count, car) {
+    const ground = { x, y: y + 0.045, z, slopeX: Math.sin(car.yaw) * (car.slope || 0), slopeZ: Math.cos(car.yaw) * (car.slope || 0) };
     for (let i = 0; i < count; i++) {
       const d = this.debris[this.dCursor];
       this.dCursor = (this.dCursor + 1) % this.debris.length;
       const ang = Math.random() * Math.PI * 2;
-      const spd = 4 + Math.random() * 13;
+      const spd = 1 + Math.random() ** 2 * 9;
+      const along = 0.25 + Math.random() * 0.6;
       d.active = true;
       d.age = 0;
-      d.life = 1.2 + Math.random() * 0.8;
-      d.groundY = y + 0.08;
-      d.vx = Math.cos(ang) * spd;
-      d.vy = 4.5 + Math.random() * 8.5;
-      d.vz = Math.sin(ang) * spd;
-      d.rx = (Math.random() - 0.5) * 14;
-      d.ry = (Math.random() - 0.5) * 14;
-      d.rz = (Math.random() - 0.5) * 14;
-      // Paint of both cars, dark plastic, glass and a few indicators
+      d.life = 4 + Math.random() * 4;
+      d.ground = ground;
+      d.vx = car.vx * along + Math.cos(ang) * spd;
+      d.vy = 1 + Math.random() ** 1.6 * 8;
+      d.vz = car.vz * along + Math.sin(ang) * spd;
+      d.rx = (Math.random() - 0.5) * 26;
+      d.ry = (Math.random() - 0.5) * 20;
+      d.rz = (Math.random() - 0.5) * 26;
+      // Paint of both cars, dark plastic, many splinters of glass, and a few of the lamps
       const kind = Math.random();
-      d.color = kind < 0.32 ? colorA : kind < 0.56 ? colorB : kind < 0.76 ? 0x14171d : kind < 0.93 ? 0xc9ebff : 0xffa012;
+      d.color = kind < 0.16 ? colorA : kind < 0.3 ? colorB : kind < 0.55 ? 0x14171d : kind < 0.88 ? 0xc3d3da : kind < 0.95 ? 0xa80f14 : 0xe08a1a;
       d.x = x + (Math.random() - 0.5) * 0.8;
       d.y = y + 0.65;
       d.z = z + (Math.random() - 0.5) * 0.8;
-      d.scale = kind < 0.76 ? 0.35 + Math.random() ** 3 * 1.5 : 0.25 + Math.random() * 0.35; // many small pieces, few large ones
+      d.scale = kind < 0.55 ? 0.14 + Math.random() ** 4 * 0.8 : 0.07 + Math.random() ** 2 * 0.18; // many small pieces, few large ones
       d.long = 0.7 + Math.random() * 1.6;
       d.thick = 0.5 + Math.random();
     }
@@ -379,20 +382,31 @@ export class EffectsManager {
       d.x += d.vx * dt;
       d.y += d.vy * dt;
       d.z += d.vz * dt;
-      if (d.y < d.groundY) {
-        d.y = d.groundY;
-        d.vy *= -0.38;
-        d.vx *= 0.65;
-        d.vz *= 0.65;
-        d.rx *= 0.5;
-        d.rz *= 0.5;
+      const { ground } = d;
+      const floor = ground.y + (d.x - ground.x) * ground.slopeX + (d.z - ground.z) * ground.slopeZ;
+      if (d.y <= floor) {
+        // Bounces a little, then slides to a stop and lies flat
+        d.y = floor;
+        d.vy = d.vy < -2.5 ? d.vy * -0.36 : 0;
+        const grip = Math.exp(-dt * 3.2);
+        d.vx *= grip;
+        d.vz *= grip;
+        d.ry *= grip;
+        if (d.vy === 0) {
+          d.rx = 0;
+          d.rz = 0;
+          const settle = Math.min(1, dt * 14);
+          d.ax += (Math.round(d.ax / Math.PI) * Math.PI - d.ax) * settle;
+          d.az += (Math.round(d.az / Math.PI) * Math.PI - d.az) * settle;
+        }
       }
       d.ax += d.rx * dt;
       d.ay += d.ry * dt;
       d.az += d.rz * dt;
       _obj.position.set(d.x, d.y, d.z);
       _obj.rotation.set(d.ax, d.ay, d.az);
-      _obj.scale.set(d.scale, d.scale * d.thick, d.scale * d.long);
+      const size = d.scale * Math.min(1, (d.life - d.age) * 3);
+      _obj.scale.set(size, size * d.thick, size * d.long);
       _obj.updateMatrix();
       this.dMesh.setMatrixAt(n, _obj.matrix);
       this.dMesh.setColorAt(n, _color.setHex(d.color));

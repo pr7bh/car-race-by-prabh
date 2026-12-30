@@ -97,6 +97,105 @@ export function createMountainRing({ center, inner, outer, base, height, scale, 
   return mesh;
 }
 
+// Tree crowns from above, 40 m wide; it can be repeated
+function createCanopyTexture() {
+  const SIZE = 512;
+  const canvas = makeCanvas(SIZE, SIZE);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#142310';
+  ctx.fillRect(0, 0, SIZE, SIZE);
+  for (let i = 0; i < 620; i++) {
+    const x = Math.random() * SIZE;
+    const y = Math.random() * SIZE;
+    const r = 12 + Math.random() * 20;
+    const hue = 84 + Math.random() * 34;
+    const light = 21 + Math.random() * 11;
+    for (const [dx, dy] of [[0, 0], [SIZE, 0], [-SIZE, 0], [0, SIZE], [0, -SIZE]]) {
+      if (x + dx < -r || x + dx > SIZE + r || y + dy < -r || y + dy > SIZE + r) continue;
+      const crown = ctx.createRadialGradient(x + dx - r * 0.25, y + dy - r * 0.3, 0, x + dx, y + dy, r);
+      crown.addColorStop(0, `hsl(${hue}, 34%, ${light + 9}%)`);
+      crown.addColorStop(0.55, `hsl(${hue}, 38%, ${light}%)`);
+      crown.addColorStop(1, `hsla(${hue + 10}, 42%, ${light * 0.5}%, 0.45)`);
+      ctx.fillStyle = crown;
+      ctx.beginPath();
+      ctx.arc(x + dx, y + dy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  return colorTexture(canvas, true);
+}
+
+// Green hills with woods on them. The vertex colors are those of the meadows and rocks in between.
+export function createHillMaterial() {
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const canopy = createCanopyTexture();
+  material.userData.canopy = canopy;
+  material.addEventListener('dispose', () => canopy.dispose());
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uCanopy = { value: canopy };
+    shader.uniforms.uNoise = { value: getNoiseTexture() };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vGround;\nvarying float vFlat;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGround = position;\nvFlat = normal.y;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uCanopy, uNoise;\nvarying vec3 vGround;\nvarying float vFlat;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec3 crowns = texture2D(uCanopy, vGround.xz / 40.0).rgb;
+        float wide = texture2D(uNoise, vGround.xz * 0.0019).r;
+        float fine = texture2D(uNoise, vGround.xz * 0.017).r;
+        float woods = wide + (fine - 0.5) * 0.35 + (crowns.g - 0.12) * 0.8; // the edge of the woods follows the trees
+        woods = smoothstep(0.4, 0.47, woods) * smoothstep(0.42, 0.62, vFlat);
+        diffuseColor.rgb = mix(diffuseColor.rgb * (0.62 + 0.7 * fine), crowns * (1.15 + 0.7 * fine), woods);`);
+  };
+  material.customProgramCacheKey = () => 'hills';
+  return material;
+}
+
+// Printed flags of cloth, on poles. `places` are { position, yaw }.
+export function createFlags(places, poleMaterial) {
+  const DESIGNS = [['APEX GT', '#c8171d', '#ffffff'], ['', '#ffffff', '#101010'], ['NITRO X', '#0b1c3d', '#38cbff'], ['VORTEX', '#f4bb12', '#16130a']];
+  const canvas = makeCanvas(256, 128 * DESIGNS.length);
+  const ctx = canvas.getContext('2d');
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'italic 900 62px Impact, "Arial Narrow", sans-serif';
+  DESIGNS.forEach(([name, ground, ink], i) => {
+    ctx.fillStyle = ground;
+    ctx.fillRect(0, i * 128, 256, 128);
+    ctx.fillStyle = ink;
+    if (name) ctx.fillText(name, 130, i * 128 + 68, 220);
+    else for (let k = 0; k < 32; k++) if ((k + Math.floor(k / 8)) % 2) ctx.fillRect((k % 8) * 32, i * 128 + Math.floor(k / 8) * 32, 32, 32);
+  });
+  const cloth = new THREE.MeshLambertMaterial({ map: colorTexture(canvas), side: THREE.DoubleSide });
+  cloth.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = sceneTime;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uTime;')
+      .replace('#include <beginnormal_vertex>', `
+        float beat = uv.x * 7.5 - uTime * 6.5 + position.x * 0.7 + position.y;
+        float loose = uv.x * (1.3 - 0.3 * uv.x);
+        vec3 along = vec3(normal.z, 0.0, -normal.x);
+        vec3 objectNormal = normalize(normal - along * cos(beat) * loose * 0.85);`)
+      .replace('#include <begin_vertex>', `
+        vec3 transformed = position + normal * sin(beat) * loose * 0.24 - vec3(0.0, uv.x * uv.x * 0.22, 0.0);`);
+  };
+  cloth.customProgramCacheKey = () => 'flag';
+
+  const group = new THREE.Group();
+  const pole = new THREE.CylinderGeometry(0.06, 0.09, 8.2, 8).translate(0, 4.1, 0);
+  places.forEach(({ position, yaw }, i) => {
+    const sheet = new THREE.PlaneGeometry(2.6, 1.3, 14, 1).translate(1.36, 7.4, 0);
+    const uv = sheet.attributes.uv;
+    for (let k = 0; k < uv.count; k++) uv.setY(k, 1 - (1 - uv.getY(k) + (i % DESIGNS.length)) / DESIGNS.length);
+    for (const mesh of [new THREE.Mesh(pole, poleMaterial), new THREE.Mesh(sheet, cloth)]) {
+      mesh.position.copy(position);
+      mesh.rotation.y = yaw;
+      group.add(mesh);
+    }
+  });
+  return group;
+}
+
 // Snow settles on flat ground and high up, bare rock shows on steep faces (0 = rock, 1 = snow)
 export function snowAmount(slopeY, bonus = 0) {
   return smooth(slopeY + bonus, 0.52, 0.98);
@@ -203,85 +302,6 @@ export function createGrass({ samples, startOffset, groundHeight, isClear, count
   return group;
 }
 
-// Stepped grandstand facing local -Z. Returns the seat positions for the crowd.
-export function buildGrandstand(width = 30) {
-  const ROWS = 9;
-  const group = new THREE.Group();
-  const concrete = new THREE.MeshLambertMaterial({ color: 0x9aa3ae });
-  const steel = new THREE.MeshStandardMaterial({ color: 0xe9eef4, roughness: 0.4, metalness: 0.35 });
-  const seats = [];
-  const add = (geo, mat, x, y, z) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    group.add(m);
-    return m;
-  };
-  for (let r = 0; r < ROWS; r++) {
-    const top = 1.5 + r * 0.72;
-    const z = -4.6 + r * 1.05;
-    add(new THREE.BoxGeometry(width, top, 1.05), concrete, 0, top / 2, z);
-    for (let x = -width / 2 + 0.6; x < width / 2 - 0.4; x += 0.72) seats.push([x, top, z + 0.12]);
-  }
-  add(new THREE.BoxGeometry(width, 5, 10.6), concrete, 0, -2.4, 0.05); // foundation on sloping ground
-  add(new THREE.BoxGeometry(width, 9.4, 0.4), concrete, 0, 4.7, 5.2);
-  add(new THREE.BoxGeometry(width + 0.2, 0.9, 0.12), steel, 0, 1.75, -5.25);
-  const roof = add(new THREE.BoxGeometry(width + 2, 0.28, 11.6), steel, 0, 11.3, 0.1);
-  roof.rotation.x = 0.1;
-  for (const x of [-width / 2 + 0.6, -width / 6, width / 6, width / 2 - 0.6]) {
-    add(new THREE.BoxGeometry(0.28, 2.6, 0.28), steel, x, 10.4, 5.0);
-    add(new THREE.BoxGeometry(0.16, 10.6, 0.16), steel, x, 5.6, -4.9);
-  }
-  return { group, seats };
-}
-
-// Spectators: two instanced draw calls per stand. They bob along, and jump on a win.
-export function createCrowd(stands, rand) {
-  const group = new THREE.Group();
-  const cheer = { value: 0.25 };
-  const animate = (material) => {
-    material.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = sceneTime;
-      shader.uniforms.uCheer = cheer;
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uCheer;')
-        .replace('#include <begin_vertex>', `#include <begin_vertex>
-          float phase = fract(sin(dot(instanceMatrix[3].xz, vec2(12.98, 78.23))) * 43758.5) * 6.283;
-          transformed.y += max(0.0, sin(uTime * (4.0 + uCheer * 4.0) + phase)) * 0.3 * uCheer;`);
-    };
-    material.customProgramCacheKey = () => 'crowd';
-    return material;
-  };
-  const torso = [[0.15, 0], [0.25, 0.56], [0.06, 0.74]].map(([r, y]) => new THREE.Vector2(r, y));
-  const bodyGeo = new THREE.LatheGeometry(torso, 6).scale(1, 1, 0.66);
-  const headGeo = new THREE.SphereGeometry(0.14, 6, 4).scale(0.92, 1.15, 1).translate(0, 0.88, 0);
-  const bodyMat = animate(new THREE.MeshLambertMaterial());
-  const headMat = animate(new THREE.MeshLambertMaterial());
-  const shirts = [0xe8262a, 0xffffff, 0x1f6fe0, 0xffc21a, 0x18a558, 0xff7a1a, 0x20262f, 0xe04fa0, 0x7fd3ff];
-  const skins = [0xf2c9a5, 0xd9a57b, 0xa8714a, 0x6f4630, 0xeab78f];
-  for (const seats of stands) {
-    const bodies = new THREE.InstancedMesh(bodyGeo, bodyMat, seats.length);
-    const heads = new THREE.InstancedMesh(headGeo, headMat, seats.length);
-    let n = 0;
-    for (const matrix of seats) {
-      if (rand() < (LITE ? 0.55 : 0.14)) continue; // empty seats
-      bodies.setMatrixAt(n, matrix);
-      heads.setMatrixAt(n, matrix);
-      bodies.setColorAt(n, _c.setHex(shirts[Math.floor(rand() * shirts.length)]));
-      heads.setColorAt(n, _c.setHex(skins[Math.floor(rand() * skins.length)]));
-      n++;
-    }
-    for (const mesh of [bodies, heads]) {
-      mesh.count = n;
-      mesh.receiveShadow = true;
-      mesh.computeBoundingSphere();
-      group.add(mesh);
-    }
-  }
-  return { group, setCheer: (v) => { cheer.value = v; } };
-}
-
 let glowTexture = null;
 export function getGlowTexture() {
   if (glowTexture) return glowTexture;
@@ -320,57 +340,6 @@ export function createHalos(points, size) {
   const halos = new THREE.Points(geo, glowMaterial(size));
   halos.renderOrder = 5;
   return halos;
-}
-
-// Head and tail light glow for all vehicles at night, in a single draw call
-export class VehicleGlow {
-  constructor(scene, maxVehicles = 24) {
-    this.max = maxVehicles * 4;
-    const geo = new THREE.BufferGeometry();
-    this.positions = new THREE.BufferAttribute(new Float32Array(this.max * 3), 3).setUsage(THREE.DynamicDrawUsage);
-    this.colors = new THREE.BufferAttribute(new Float32Array(this.max * 3), 3).setUsage(THREE.DynamicDrawUsage);
-    geo.setAttribute('position', this.positions);
-    geo.setAttribute('color', this.colors);
-    this.points = new THREE.Points(geo, glowMaterial(2.6));
-    this.points.frustumCulled = false;
-    this.points.renderOrder = 5;
-    this.points.visible = false;
-    scene.add(this.points);
-    this.count = 0;
-  }
-
-  add(pos, yaw, halfLength, halfWidth, height, brake, cam) {
-    const fx = Math.sin(yaw);
-    const fz = Math.cos(yaw);
-    const dx = cam.x - pos.x;
-    const dz = cam.z - pos.z;
-    const distance = Math.hypot(dx, dz);
-    if (distance < 2) return; // seen from inside
-    const facing = (dx * fx + dz * fz) / distance; // > 0: seen from the front
-    const front = facing > 0;
-    const strength = Math.min(1, Math.abs(facing) * 1.4);
-    const r = front ? 0.85 * strength : (brake ? 1.0 : 0.42) * strength;
-    const g = front ? 0.92 * strength : 0.03 * strength;
-    const b = front ? 1.0 * strength : 0.04 * strength;
-    const along = (halfLength + 0.12) * (front ? 1 : -1);
-    for (const side of [-1, 1]) {
-      if (this.count >= this.max) return;
-      this.positions.setXYZ(this.count, pos.x + fx * along - fz * side * halfWidth, pos.y + height, pos.z + fz * along + fx * side * halfWidth);
-      this.colors.setXYZ(this.count, r, g, b);
-      this.count++;
-    }
-  }
-
-  update(active, racers, traffic, camera) {
-    this.points.visible = active;
-    if (!active) return;
-    this.count = 0;
-    for (const r of racers) this.add(r.pos, r.yaw, 2.3, 0.72, 0.74, r.braking, camera.position);
-    for (const v of traffic) this.add(v.pos, v.yaw, v.type.length * 0.5, v.type.width * 0.34, 0.72, v.braking || v.wrecked, camera.position);
-    this.points.geometry.setDrawRange(0, this.count);
-    this.positions.needsUpdate = true;
-    this.colors.needsUpdate = true;
-  }
 }
 
 // Far-away city silhouette with lit windows, drawn on the inside of one cylinder
