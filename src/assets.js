@@ -223,8 +223,20 @@ export function loadHDRI(themeId) {
   return cache.hdriPromises[url];
 }
 
-function loadTex(url, isColor, repeatX, repeatY, aniso, onDone) {
-  const t = texLoader.load(url, onDone, undefined, onDone);
+// A picture that is not here yet would be black, and so would everything it lies on. Until then its average
+// color stands in for it.
+const AVERAGE = { grass: [153, 133, 92], snow: [166, 165, 167], rock: [170, 157, 143], bark: [100, 91, 71] };
+const FLAT = [128, 128, 255]; // the same for normals
+
+function loadTex(url, isColor, repeatX, repeatY, aniso, standIn, onDone) {
+  const t = texLoader.load(url, () => {
+    t.dispose(); // it had the size of the stand-in
+    onDone();
+  }, undefined, onDone);
+  if (standIn) {
+    t.image = new ImageData(new Uint8ClampedArray([...standIn, 255]), 1, 1);
+    t.needsUpdate = true;
+  }
   t.wrapS = THREE.RepeatWrapping;
   t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(repeatX, repeatY);
@@ -239,30 +251,32 @@ export function getPBRSet(name, repeatX = 1, repeatY = 1) {
   if (cache.pbr[key]) return cache.pbr[key];
   const base = `/textures/${name}`;
   const set = {};
-  const load = (slot, suffix, isColor, aniso) => new Promise((resolve) => {
-    set[slot] = loadTex(`${base}_${suffix}.jpg`, isColor, repeatX, repeatY, aniso, resolve);
+  const load = (slot, suffix, isColor, standIn) => new Promise((resolve) => {
+    set[slot] = loadTex(`${base}_${suffix}.jpg`, isColor, repeatX, repeatY, MAX_ANISO, standIn, resolve);
   });
-  set.ready = Promise.all([
-    load('map', 'diff', true, MAX_ANISO),
-    load('normalMap', 'nor', false, MAX_ANISO),
-  ]);
+  set.ready = Promise.all([load('map', 'diff', true, AVERAGE[name]), load('normalMap', 'nor', false, FLAT)]);
   cache.pbr[key] = set;
   return set;
 }
 
+// Only one circuit has mountains, so the loading screen doesn't wait for their snow and rock
+export const loadMountains = () => Promise.all([getPBRSet('snow').ready, getPBRSet('rock').ready]);
+
 // A picture on its own. `userData.ready` resolves when it is here, or if it can't be loaded.
-function getPicture(name, isColor, aniso) {
+function getPicture(name, isColor, aniso, standIn) {
   if (!cache.pictures[name]) {
-    const ready = new Promise((resolve) => { cache.pictures[name] = loadTex(`/textures/${name}.webp`, isColor, 1, 1, aniso, resolve); });
+    const ready = new Promise((resolve) => {
+      cache.pictures[name] = loadTex(`/textures/${name}.webp`, isColor, 1, 1, aniso, standIn, resolve);
+    });
     cache.pictures[name].userData.ready = ready;
   }
   return cache.pictures[name];
 }
 
 // Fine grain of asphalt, as large as in reality. Red and green: the normal, blue: how light the stones are.
-export const getAsphaltGrain = () => getPicture('asphalt_grain', false, MAX_ANISO);
+export const getAsphaltGrain = () => getPicture('asphalt_grain', false, MAX_ANISO, [128, 128, 128]);
 
-// Small films of the spectators (see createCrowd)
+// Small films of the spectators (see createCrowd). Nobody is there until it is.
 export const getCrowdFilm = () => getPicture('crowd', true, 2);
 
 // Progress-tracked preloader for smooth, stall-free startup experience

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getCarTemplate, getHDRIUrl, getLoadedHDRI, loadCarModel, loadDriver, loadHDRI, loadTraffic, preloadAllGameAssets, releaseHDRI } from './assets.js';
+import { getCarTemplate, getHDRIUrl, getLoadedHDRI, loadCarModel, loadDriver, loadHDRI, loadMountains, loadTraffic, preloadAllGameAssets, releaseHDRI } from './assets.js';
 import { SoundEngine } from './audio.js';
 import { Beat } from './beat.js';
 import { AI_COLORS, CAR_SPECS, createCarMesh } from './cars.js';
@@ -428,6 +428,7 @@ class RacingGame {
       race: () => this.startRace(true),
       opened: (screen) => {
         this.showroom?.show(screen === 'garage' ? 'garage' : screen === 'home' ? 'home' : 'setup');
+        if (screen === 'circuit') loadMountains(); // ahead of time, somebody may choose them now
         if (screen !== 'garage' && this.revTime > 0) {
           this.revTime = 0;
           this.audio.silence(0.35);
@@ -791,18 +792,20 @@ class RacingGame {
     this.switching = false;
   }
 
-  // The everyday cars and the drivers are loaded while the menu is open. The first race waits for them,
-  // but not for long.
-  async waitForPeople() {
+  // The everyday cars, the drivers and the mountains are loaded while the menu is open. The first race waits
+  // for them, but not for long.
+  async waitForRest() {
+    const rest = [loadTraffic(), loadDriver()];
+    if (TRACK_DEFS[this.selectedTrackIdx].theme === 'alpine') rest.push(loadMountains());
     const chip = setTimeout(() => this.showLoadingChip(), 250);
-    await Promise.race([Promise.all([loadTraffic(), loadDriver()]), new Promise((r) => setTimeout(r, 4000))]);
+    await Promise.race([Promise.all(rest), new Promise((r) => setTimeout(r, 4000))]);
     clearTimeout(chip);
   }
 
   async enterGrid(intro) {
     while (this.warmingUp) await new Promise((r) => setTimeout(r, 30)); // track still being prepared
     this.resolution.limit(Infinity);
-    await this.waitForPeople();
+    await this.waitForRest();
     await this.prepareScene(false);
     this.hideLoadingChip();
     this.stopSlowmo();
@@ -925,6 +928,7 @@ class RacingGame {
   handlePlayerFinish() {
     this.state = 'finished';
     document.getElementById('speed-lines').classList.remove('active');
+    loadMountains(); // the next circuit may have them
 
     const totalTime = this.player.finishTime;
     const key = this.recordKey();
